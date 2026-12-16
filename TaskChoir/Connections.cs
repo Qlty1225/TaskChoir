@@ -10,20 +10,12 @@ namespace TaskChoir;
 
 internal sealed partial class Workbench
 {
-    private static string Method(Adapter kind) => kind switch
-    {
-        Adapter.Codex => "Codex CLI",
-        Adapter.Claude => "Claude Code CLI",
-        Adapter.DeepSeekHarness => "DeepSeek Harness · ACP",
-        Adapter.Acp => T("其他 ACP 客户端", "Other ACP server"),
-        Adapter.Compatible => T("兼容 Chat Completions", "Chat Completions compatible"),
-        Adapter.OpenAi => "OpenAI API",
-        _ => kind + " API"
-    };
+    private static string Method(Adapter kind) => Providers.Get(kind) is { } provider
+        ? provider.Title + " · " + provider.Format : kind.ToString();
     private UIElement Connections()
     {
-        var note = T("同一种模型可添加多次，分别指定分工。已配置表示有调用入口，实际权限与账户状态在执行时确认。",
-            "Add a model more than once with different roles. Configured means the fields are present. Access is checked when you run it.");
+        var note = T($"点击「添加成员」可搜索 {Providers.All.Count} 种接入方式。已配置表示信息已填写，实际权限在运行时确认。",
+            $"Search {Providers.All.Count} connection options with Add agent. Configured means the fields are present. Access is checked when you run it.");
         var box = Col(Spread(Txt(T("我的成员", "My agents"), 23, Ink, true), Btn(T("添加成员", "Add agent"), () => EditAgent(null), "\uE710", "main")),
             Space(7), Txt(note, 13, Muted, false, true), Space(20));
         foreach (var a in prefs.Agents.Where(a => !a.Local))
@@ -45,56 +37,86 @@ internal sealed partial class Workbench
     private void EditAgent(Agent? original, Adapter? chosen = null)
     {
         if (active != null) { Notify(T("请在本次协作结束后编辑连接。", "Edit connections after this run finishes.")); return; }
-        var all = new[] { Adapter.Codex, Adapter.DeepSeekHarness, Adapter.Claude, Adapter.Gemini, Adapter.Grok, Adapter.DeepSeek, Adapter.OpenAi, Adapter.Compatible, Adapter.Acp };
-        var kind = original?.Kind ?? chosen ?? Adapter.DeepSeekHarness;
+        if (original == null && chosen == null) { ChooseProvider(); return; }
+        var kind = original?.Kind ?? chosen!.Value;
+        var provider = Providers.Get(kind);
+        if (provider == null) { Notify(T("无法识别这项连接。", "Unknown connection.")); return; }
         var a = original is null ? new Agent { Kind = kind } : original with { };
         if (original == null)
         {
-            a.Name = kind switch
+            string basis = kind switch
             {
-                Adapter.Acp => "",
-                Adapter.Compatible => "",
-                Adapter.Codex => "Codex",
-                Adapter.DeepSeekHarness => "DeepSeek Harness",
-                Adapter.Claude => "Claude Code",
-                Adapter.OpenAi => "OpenAI",
-                _ => kind.ToString()
+                Adapter.Codex => "Codex", Adapter.Gemini => "Gemini", Adapter.Anthropic => "Claude",
+                Adapter.OpenAi or Adapter.OpenAiResponses => "OpenAI", Adapter.DeepSeek => "DeepSeek",
+                _ => provider.Title
             };
-            if (kind is Adapter.Codex or Adapter.Claude) a.Location = Agent.Locate(kind == Adapter.Codex ? "codex.exe" : "claude.exe");
-            if (kind == Adapter.Compatible) a.Location = "http://127.0.0.1:11434/v1/chat/completions";
+            a.Name = basis;
+            for (int number = 2; prefs.Agents.Any(x => x.Label.Equals(a.Name, StringComparison.OrdinalIgnoreCase)); number++)
+                a.Name = basis + " " + number;
+            if (!a.IsApi && provider.Address != "" && kind != Adapter.DeepSeekHarness)
+            {
+                a.Location = Agent.Locate(provider.Address + ".exe");
+                if (provider.HasLauncher && a.Location.Length == 0) a.Location = Agent.Locate(provider.Address + ".cmd");
+            }
+            if (provider.CustomUrl) a.Location = provider.Address;
         }
-        var type = Pick(all.Select(Method), Array.IndexOf(all, kind), i => EditAgent(null, all[i]), T("接入方式", "Adapter"));
-        type.IsEnabled = original == null;
+        var label = Row(Avatar(a, 34), X(11), Txt(provider.Title, 15, Ink, true), X(10), Pill(provider.Format));
+        UIElement type = original == null ? Spread(label, Btn(T("重新选择", "Change"), ChooseProvider, style: "link", small: true)) : label;
         var name = Input(a.Name, T("成员名称", "Display name"), 40);
         var model = Input(a.Model, T("模型 ID", "Model ID"), 160);
         var location = Input(a.Location, T("程序路径或接口", "Executable or endpoint"), 1800);
         var args = Input(a.Arguments, T("启动参数", "Startup arguments"), 1600, true);
         var role = Input(a.Role, T("默认分工", "Default assignment"), 2000, true);
-        var fields = Col(Labeled(T("接入方式", "Adapter"), type), Space(14), Labeled(T("成员名称", "Display name"), name), Space(14));
+        var fields = Col(type, Space(14), Labeled(T("成员名称", "Display name"), name), Space(14));
         var pw = new PasswordBox { Padding = new Thickness(9, 8, 9, 8), BorderBrush = Paint(BorderColor), MaxLength = 4000, FontSize = 14 };
         AutomationProperties.SetName(pw, "API key");
         var clearKey = new CheckBox { Content = T("移除已保存的密钥", "Clear saved key"), Foreground = Paint(Muted) };
         if (a.IsApi)
         {
-            if (kind == Adapter.Compatible)
+            if (provider.CustomUrl)
             {
-                fields.Children.Add(Labeled(T("完整接口地址 · HTTPS 或本机", "Full URL · HTTPS or loopback"), location));
+                string caption = provider.Group == ProviderGroup.Local ? T("本机完整接口地址", "Full loopback URL") :
+                    T("完整接口地址 · HTTPS 或本机", "Full URL · HTTPS or loopback");
+                fields.Children.Add(Labeled(caption, Hint(location, T("填写完整请求地址，包括接口路径", "Include the full request path"))));
+            }
+            else if (provider.HasResource)
+            {
+                var resource = kind switch
+                {
+                    Adapter.Bedrock => T("AWS 区域", "AWS region"),
+                    Adapter.Azure => T("Azure 资源名称", "Azure resource name"),
+                    _ => T("百炼业务空间 ID · 可选", "Workspace ID · optional")
+                };
+                var example = kind switch
+                {
+                    Adapter.Bedrock => "us-east-1", Adapter.Azure => "my-resource",
+                    _ => T("留空使用公共域名", "Leave blank for the shared host")
+                };
+                fields.Children.Add(Labeled(resource, Hint(location, example)));
+                var endpoint = Txt("", 12, Muted, false, true);
+                void Preview()
+                {
+                    string resolved = provider.Resolve(location.Text.Trim());
+                    endpoint.Text = resolved == "" ? provider.Address : resolved;
+                }
+                location.TextChanged += (_, _) => Preview();
+                Preview(); fields.Children.Add(Space(6)); fields.Children.Add(endpoint);
             }
             else fields.Children.Add(Txt(a.Host, 12, Muted, false, true));
             fields.Children.Add(Space(12));
-            fields.Children.Add(Labeled(T("模型 ID", "Model ID"), Hint(model, T("填写账户可用的模型 ID", "Enter the model ID available to your account"))));
+            fields.Children.Add(Labeled(T("模型 ID", "Model ID"), Hint(model, provider.ModelHint)));
             fields.Children.Add(Space(12));
             fields.Children.Add(Labeled("API key" + (a.SealedKey.Length > 0 ? T(" · 留空保留现有密钥", " · Blank keeps the saved key") : ""), pw));
             fields.Children.Add(Space(6));
             if (a.SealedKey.Length > 0) fields.Children.Add(clearKey);
-            string env = a.Setting.Length > 0 ? T($" 也可以设置 {a.Setting}。", $" Or set {a.Setting}.") : T(" 本机无鉴权接口可留空。", " Leave blank for unauthenticated local services.");
+            string env = a.Setting.Length > 0 ? T($" 也可以设置 {a.Setting}。", $" Or set {a.Setting}.") : T(" 无需鉴权的接口可留空。", " Leave blank for endpoints without authentication.");
             fields.Children.Add(Txt(T("密钥由当前 Windows 用户加密保存。", "Keys are encrypted for this Windows user.") + env, 12, Muted, false, true));
         }
         else
         {
             void Browse()
             {
-                var dialog = new OpenFileDialog { Filter = kind == Adapter.DeepSeekHarness ? "DeepSeek Harness|dsh.cmd;*.exe" : "Executable|*.exe" };
+                var dialog = new OpenFileDialog { Filter = provider.HasLauncher ? provider.Title + "|" + provider.Address + ".cmd;*.exe" : "Executable|*.exe" };
                 if (dialog.ShowDialog(Window.GetWindow(this)) == true) location.Text = dialog.FileName;
             }
             var path = Spread(location, Buttons(Btn(T("浏览", "Browse"), () => Safe(Browse), "\uE8B7", small: true)));
@@ -104,6 +126,8 @@ internal sealed partial class Workbench
                 Adapter.Codex => T("选择 codex.exe。使用临时只读会话。", "Select codex.exe. Sessions are ephemeral and read-only."),
                 Adapter.DeepSeekHarness => T("选择 dsh.cmd 或 dsh.exe，使用固定参数 --profile acp。先在客户端配置模型。", "Choose dsh.cmd or dsh.exe. Runs --profile acp. Configure the model in its client first."),
                 Adapter.Claude => T("选择 claude.exe。以无工具模式运行。", "Select claude.exe. Tools are disabled."),
+                _ when provider.HasLauncher => T($"请选择 {provider.Address}.exe 或 {provider.Address}.cmd。固定参数为 {provider.Option}。请先在客户端登录。",
+                    $"Select {provider.Address}.exe or {provider.Address}.cmd. Starts with {provider.Option}. Sign in through the client first."),
                 _ => T("仅限支持 ACP v1 标准输入输出的可信本机程序。", "Trusted local ACP v1 stdio executable only.")
             };
             fields.Children.Add(Space(6)); fields.Children.Add(Txt(explain, 12, Muted, false, true));
@@ -122,7 +146,7 @@ internal sealed partial class Workbench
             }
             fields.Children.Add(Space(12)); fields.Children.Add(Labeled(T("指定模型 · 可选", "Model override · optional"), Hint(model, T("默认使用客户端设置", "Use client settings"))));
         }
-        fields.Children.Add(Space(12)); fields.Children.Add(Labeled(T("默认分工 · 可选", "Default assignment · optional"), Hint(role, T("例如：独立验证结论并列出证据", "Example: Independently check claims and cite evidence."), 11, 9)));
+        fields.Children.Add(Space(12)); fields.Children.Add(Labeled(T("默认分工 · 可选", "Default assignment · optional"), Hint(role, T("例如，独立检查补丁并编写回归测试", "Review the patch and write regression tests."), 11, 9)));
         void Save()
         {
             a.Name = name.Text.Trim(); a.Location = location.Text.Trim().Trim('"'); a.Model = model.Text.Trim(); a.Role = role.Text.Trim();
@@ -130,9 +154,9 @@ internal sealed partial class Workbench
                 throw new ArgumentException(T("请输入未被占用的成员名称。", "Choose a unique name."));
             if (a.IsApi)
             {
-                if (!ApiAdapter.ValidEndpoint(a.Host) || a.Model.Length == 0)
+                if (!provider.Allows(a.Host) || a.Model.Length == 0)
                     throw new ArgumentException(T("请核对完整接口地址与模型 ID。", "Check the full endpoint URL and model ID."));
-                if (pw.Password.Length > 0) a.SealedKey = Store.Seal(pw.Password.Trim());
+                if (!string.IsNullOrWhiteSpace(pw.Password)) a.SealedKey = Store.Seal(pw.Password.Trim());
                 else if (clearKey.IsChecked == true || (original != null && original.Host != a.Host)) a.SealedKey = "";
             }
             else

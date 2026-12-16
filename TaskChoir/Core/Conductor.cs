@@ -40,16 +40,17 @@ internal sealed class Conductor(IRunner runner, TimeSpan timeout)
             Offline = offline,
             Limit = flow == Flow.Relay ? 1 : Math.Min(limit, seats.Count)
         };
+        bool pagination = offline && PaginationDemo.PageSize(text) > 0;
         void Add(string id, string role, Phase phase)
         {
             var agent = roster[id];
             session.Parts.Add(new Part
             {
                 AgentId = id,
-                Name = agent.Label,
+                Name = pagination ? PaginationDemo.Label(agent.Kind) : agent.Label,
                 Model = agent.Model,
                 Via = agent.Transport,
-                Role = role.Trim(),
+                Role = pagination ? PaginationDemo.Role(agent.Kind) : role.Trim(),
                 Phase = phase
             });
         }

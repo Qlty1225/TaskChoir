@@ -22,7 +22,7 @@ internal static partial class Checks
             Console.WriteLine("""{"type":"turn.completed","usage":{"input_tokens":10,"output_tokens":3}}""");
             return 0;
         }
-        if (args[0] != "--profile" || args.Length != 2 || args[1] != "acp") return 5;
+        if (args is not (["--profile", "acp"] or ["--acp", "--stdio"] or ["--acp"] or ["acp"])) return 5;
         while (Console.ReadLine() is { } line)
         {
             using var doc = JsonDocument.Parse(line);
@@ -32,6 +32,10 @@ internal static partial class Checks
             {
                 case "initialize": Console.WriteLine(JsonSerializer.Serialize(new { id, result = new { protocolVersion = 1 } })); break;
                 case "session/new": Console.WriteLine(JsonSerializer.Serialize(new { id, result = new { sessionId = "test-session" } })); break;
+                case "session/set_model":
+                    if (msg.GetProperty("params").Text("modelId") != "fixture-model") return 9;
+                    Console.WriteLine(JsonSerializer.Serialize(new { id, result = new { } }));
+                    break;
                 case "session/prompt":
                     string prompt = msg.GetProperty("params").GetProperty("prompt")[0].Text("text");
                     if (!prompt.Contains("synthetic brief")) return 6;

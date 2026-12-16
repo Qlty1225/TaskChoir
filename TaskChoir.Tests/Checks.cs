@@ -37,7 +37,10 @@ internal static partial class Checks
                 Directory.CreateDirectory(sandbox);
                 await TestEngine();
                 await TestAdapters();
+                await TestProviders();
                 await TestProcesses();
+                TestDevelopmentDemo();
+                TestWindowFrame();
                 await TestViews();
                 Console.WriteLine($"PASS   {passed} checks");
                 exit = 0;
@@ -85,7 +88,7 @@ internal static partial class Checks
         var all = new List<Agent> { A("alpha"), A("beta"), A("gamma") };
         List<Seat> roles = [new("alpha", "Review feasibility"), new("beta", "Estimate cost"), new("gamma", "Draft release notes")];
         Session Create(Flow mode = Flow.Parallel, string lead = "", int n = 2) =>
-            Conductor.Create("Launch a tool", sandbox, mode, n, roles, lead, all, true);
+            Conductor.Create("Review a pagination fix", sandbox, mode, n, roles, lead, all, true);
         Reject(() => Conductor.Create("", sandbox, Flow.Parallel, 1, roles, "", all, true), "empty brief rejected");
         Reject(() => Conductor.Create("a", sandbox, Flow.Parallel, 1, roles, "", all, false), "explicit consent is required");
         Reject(() => Conductor.Create("a", sandbox, Flow.Parallel, 1, [roles[0], roles[0]], "", all, true), "duplicate participant rejected");
@@ -128,6 +131,7 @@ internal static partial class Checks
         await new Conductor(fake, TimeSpan.FromMilliseconds(8)).Execute(timeout, all);
         Check(timeout.Parts.All(p => p.Status == Step.Failed), "timeout cannot report success");
         var store = new Store(Path.Combine(sandbox, "store"));
+        TestHistoryLocation(run, relay, Create());
         store.Write(run); store.Write(Create());
         var after = store.Load();
         Check(after.Count == 2 && after.All(r => !r.Active) && after.Any(r => r.Done) && after.Any(r => r.Parts.All(x => x.Status == Step.Cancelled)), "recover interruption without resending");
@@ -141,8 +145,16 @@ internal static partial class Checks
         Reject(() => TeamFile.Parse(encoded.Insert(1, "\"Executable\":\"unexpected\",")), "unknown executable field in template rejected");
         Reject(() => TeamFile.Parse((plan with { Synthesis = 7 }).Encode()), "out-of-range template synthesizer rejected");
         Reject(() => plan.Bind([A("one"), A("one"), A("two")]), "duplicate bindings rejected");
-        var keyAgent = A("protected"); keyAgent.SealedKey = Store.Seal("transient-TEST-secret");
-        Check(!keyAgent.SealedKey.Contains("transient-TEST-secret") && Store.Key(keyAgent) == "transient-TEST-secret", "Windows per-user key protection round trip");
+        foreach (var example in new[] { "code-audit", "feature-relay", "bug-fix", "bug-fix.zh" })
+        {
+            var template = TeamFile.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "examples", example + ".choir.json")));
+            var members = template.Roles.Select((_, i) => A($"member-{i}")).ToList();
+            var recipe = template.Bind(members);
+            Check(TeamFile.FromRecipe(recipe).Encode() == template.Encode(), $"bundled template imports and preserves roles: {example}");
+        }
+        var testValue = Guid.NewGuid().ToString("N");
+        var keyAgent = A("protected"); keyAgent.SealedKey = Store.Seal(testValue);
+        Check(!keyAgent.SealedKey.Contains(testValue) && Store.Key(keyAgent) == testValue, "Windows per-user key protection round trip");
         Check(!Store.Report(run).Contains(sandbox) && !Store.Report(run).Contains("SealedKey"), "export excludes working path and connection settings");
         store.Delete(run); Check(store.Load().Count == 1, "delete a single session");
     }
@@ -153,14 +165,16 @@ internal static partial class Checks
     }
     private static async Task TestAdapters()
     {
+        var testValue = Guid.NewGuid().ToString("N");
+        var withUserInfo = new UriBuilder("https://example.invalid") { UserName = "test", Password = testValue };
         Check(ApiAdapter.ValidEndpoint("http://127.0.0.1:11434/v1/chat/completions") && ApiAdapter.ValidEndpoint("https://example.invalid/api") &&
-            !ApiAdapter.ValidEndpoint("http://example.invalid") && !ApiAdapter.ValidEndpoint("https://user:pass@example.invalid") && !ApiAdapter.ValidEndpoint("https://example.invalid/?key=value"), "transport URL validation");
-        var a = A("mock"); a.SealedKey = Store.Seal("fixture");
+            !ApiAdapter.ValidEndpoint("http://example.invalid") && !ApiAdapter.ValidEndpoint(withUserInfo.Uri.AbsoluteUri) && !ApiAdapter.ValidEndpoint("https://example.invalid/?key=value"), "transport URL validation");
+        var a = A("mock"); a.SealedKey = Store.Seal(testValue);
         var request = new Request(a, "brief", "raw", sandbox, false);
         using var http = new HttpClient(new MockHttp(async req =>
         {
             string sent = await req.Content!.ReadAsStringAsync();
-            Check(req.Headers.Authorization?.Parameter == "fixture" && sent.Contains("brief") && !sent.Contains("fixture"), "API key stays in authorization header");
+            Check(req.Headers.Authorization?.Parameter == testValue && sent.Contains("brief") && !sent.Contains(testValue), "API key stays in authorization header");
             return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("""{"choices":[{"message":{"content":"OK"},"finish_reason":"stop"}],"usage":{"prompt_tokens":5,"completion_tokens":2}}""") };
         }));
         var api = await ApiAdapter.Run(request, default, http);

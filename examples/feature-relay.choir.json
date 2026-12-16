@@ -1,0 +1,12 @@
+{
+  "Version": 1,
+  "Name": "Feature development relay",
+  "Workflow": "Relay",
+  "Roles": [
+    "Specify the feature contract, expected inputs and outputs, constraints and testable acceptance criteria.",
+    "Design the smallest change that meets the contract. Provide a reviewable patch and explain compatibility tradeoffs.",
+    "Check each criterion against the proposed code, write focused regression tests and list any unverified assumptions."
+  ],
+  "Limit": 1,
+  "Synthesis": 0
+}

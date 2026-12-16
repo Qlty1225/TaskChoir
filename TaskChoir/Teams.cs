@@ -8,6 +8,10 @@ namespace TaskChoir;
 internal sealed partial class Workbench
 {
     private static List<(string Name, string[] Roles)> RoleSets() => [
+        (T("缺陷修复","Bug fix"), [
+            T("定位根因，给出最小代码补丁并解释改动。","Identify the root cause and propose a minimal patch."),
+            T("构造最小复现，核对修复前后的实际输出。","Reproduce the bug and compare outputs before and after the fix."),
+            T("编写边界用例，检查回归风险和遗漏的输入。","Write boundary tests and check for regressions.")]),
         (T("方案对比","Decision brief"), [
             T("提出可执行的方案，说明最小成本和关键假设。","Propose a practical plan with costs and assumptions."),
             T("寻找反例、失败条件与更便宜的替代办法。","Find counterexamples, failure modes, and cheaper options."),
@@ -20,10 +24,10 @@ internal sealed partial class Workbench
             T("逐条核对证据与表述，列出缺少支持的结论。","Check claims against evidence and flag unsupported conclusions."),
             T("重组结构，使论点、因果和限制更清晰。","Restructure the argument. Make assumptions and limits explicit."),
             T("按目标读者润色示例段落，保留事实和语气。","Edit a sample for the intended reader. Preserve facts and voice.")]),
-        (T("产品发布","Product launch"), [
-            T("从目标用户出发，明确本次发布的功能范围和交付标准。","Define scope and acceptance criteria from a user perspective."),
-            T("列出上线风险、依赖和回滚条件。","List release risks, dependencies and rollback criteria."),
-            T("拟定发布说明和向用户解释限制的文案。","Draft release notes and clearly explain limitations.")])
+        (T("功能开发","Feature development"), [
+            T("梳理需求，设计接口和验收标准。","Define the interface and acceptance criteria."),
+            T("基于现有约束，给出可直接审阅的实现代码。","Propose reviewable code that fits the existing constraints."),
+            T("补充单元测试、集成测试和兼容性检查。","Add unit tests, integration scenarios and compatibility checks.")])
     ];
     private void Roles()
     {
@@ -114,13 +118,14 @@ internal sealed partial class Workbench
     {
         var timeout = Pick(Enumerable.Range(1, 60).Select(n => n + T(" 分钟", " min")), prefs.TimeoutMinutes - 1, i => Safe(() => { prefs.TimeoutMinutes = i + 1; SavePrefs(); }), T("单项时限", "Time limit"));
         timeout.Width = 125;
-        return Col(Row(Logo(57), X(16), Col(Txt("TaskChoir", 25, Ink, true), Txt(T("Windows 桌面版  ·  0.1.0", "Windows desktop  ·  0.1.0"), 13, Muted))),
-            Space(24), Box(Col(Spread(Txt(T("界面语言", "Language"), 14, Ink, true), Btn(Zh ? "English" : "简体中文", SwitchLanguage, "\uE774", small: true)),
+        return Col(Row(Logo(57), X(16), Col(Txt("TaskChoir", 25, Ink, true), Txt(T("Windows 桌面版", "Windows desktop") + "  ·  " + App.ProductVersion, 13, Muted))),
+            Space(24), Box(Col(Spread(Txt(T("界面语言", "Language"), 14, Ink, true), LanguagePicker()),
             Space(14), Rule(), Space(14), Spread(Col(Txt(T("单次调用时限", "Time limit per call"), 14, Ink, true), Txt(T("下一次协作生效", "Applies to the next run"), 12, Muted)), timeout))),
             Space(20), Txt(T("数据和权限", "Data and permissions"), 16, Ink, true), Space(10),
-            Box(Col(Txt(T("记录仅保存在本机", "Local session history"), 14, Ink, true), Space(5), Readable(store.Root, 13, 60),
-                Space(9), Txt(T("任务、答复与路径以明文保存在当前用户目录。API 密钥单独使用 Windows 数据保护加密。请勿分享整个数据文件夹。",
-                    "Briefs, answers and paths are stored as plain text in your user folder. API keys use Windows data protection. Never share the data folder."), 13, Muted, false, true),
+            Box(Col(HistoryLocation(), Space(14), Rule(), Space(14),
+                Txt(T("连接与密钥", "Connections and keys"), 14, Ink, true), Space(6),
+                Txt(T("连接配置和团队预设保存在本机。API 密钥使用 Windows 用户数据保护加密，不随记录目录迁移。",
+                    "Connections and team presets stay on this PC. Saved keys use Windows user protection and are never copied with history."), 13, Muted, false, true),
                 Space(14), Rule(), Space(14), Txt(T("外部工具", "External providers"), 14, Ink, true), Space(7),
                 Txt(T("桌面程序不启动网页服务。只有你确认执行的真实任务会调用所选客户端或 API。接力与复核会把其他成员的输出作为上下文。工作目录无法约束已授权的工具。",
                     "No web server. Only confirmed live jobs invoke your chosen clients or APIs. Relay and review include other answers. Working folders cannot restrict previously granted tool access."), 13, Muted, false, true))),

@@ -57,7 +57,9 @@ internal sealed partial class Workbench
     {
         if (active != null) throw new InvalidOperationException(T("请等待当前协作结束。", "Wait for the active run to finish."));
         var steps = r.Parts.Where(x => x == p || x.Status == Step.Skipped && Conductor.Sources(r, x).Contains(p)).ToList();
-        if (steps.Any(x => !byId.TryGetValue(x.AgentId, out var a) || !a.Ready))
+        // A history file can come from another folder. Check the live profile
+        // before allowing the offline shortcut to skip confirmation.
+        if (steps.Any(x => !byId.TryGetValue(x.AgentId, out var a) || !a.Ready || a.Local != r.Offline))
             throw new InvalidOperationException(T("原连接不可用，请将所需结果带入新任务。", "A connection is unavailable. Continue in a new session."));
         if (r.Offline) { Start(r, p); return; }
         var details = Col(Txt(T("使用当前连接重试。成功后会继续执行依赖它、且尚未发送的步骤。", "Retry using the current connections. Unsent dependent steps will resume on success."), 13, Violet, false, true),
@@ -132,7 +134,10 @@ internal sealed partial class Workbench
         }
         if (r.Offline)
         {
-            page.Children.Add(Box(Spread(Txt(T("本地规则分析 · 未调用模型", "Offline rules · No model calls"), 13, Mint, true, true),
+            string method = PaginationDemo.PageSize(r.Text) > 0
+                ? T("内置分页测试 · 未调用模型，未修改项目文件", "Built-in pagination checks · No model calls or project edits")
+                : T("本地规则分析 · 未调用模型", "Offline rules · No model calls");
+            page.Children.Add(Box(Spread(Txt(method, 13, Mint, true, true),
                 Btn(T("连接 Agent", "Connect agents"), () => Go(View.Agents), "\uE72A", "plain", true)), "#EBF8F3", 10, 11, Clear));
             page.Children.Add(Space(8));
         }
@@ -255,6 +260,10 @@ internal sealed partial class Workbench
 
     private UIElement HistoryPage()
     {
+        if (store.HistoryUnavailable)
+            return Box(Col(Txt(T("记录目录不可用", "History folder unavailable"), 16, Ink, true), Space(9),
+                Readable(store.History, 13, 64), Space(12),
+                Btn(T("选择记录目录", "Choose history folder"), () => Go(View.Settings), "\uE8B7", "soft")));
         var query = Input(filter, T("搜索记录", "Find sessions"), 200);
         var rows = Col();
         void Filter()

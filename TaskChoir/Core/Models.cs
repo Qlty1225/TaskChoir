@@ -3,7 +3,6 @@ using System.Text.Json.Serialization;
 
 namespace TaskChoir;
 
-internal enum Adapter { Codex, DeepSeekHarness, Claude, Acp, Gemini, Grok, DeepSeek, OpenAi, Compatible, Actions, Risks, Metrics }
 internal enum Flow { Parallel, Review, Relay }
 internal enum Phase { Work, Review, Synthesis }
 internal enum Step { Queued, Running, Done, Failed, Cancelled, Skipped }
@@ -51,7 +50,9 @@ internal sealed record Agent
     public string SealedKey { get; set; } = "";
     public string Role { get; set; } = "";
     [JsonIgnore] public bool Local => Kind is Adapter.Actions or Adapter.Risks or Adapter.Metrics;
-    [JsonIgnore] public bool IsApi => Kind is Adapter.Gemini or Adapter.Grok or Adapter.DeepSeek or Adapter.OpenAi or Adapter.Compatible;
+    [JsonIgnore] public Provider? Provider => Providers.Get(Kind);
+    [JsonIgnore] public bool IsApi => Provider?.IsApi == true;
+    [JsonIgnore] public bool IsAcp => Provider?.Protocol == Wire.Acp;
     [JsonIgnore]
     public string Label => Kind switch
     {
@@ -60,35 +61,14 @@ internal sealed record Agent
         Adapter.Metrics => Words.T("数字核对", "Numbers"),
         _ => Name
     };
-    [JsonIgnore]
-    public string Transport => Kind switch
-    {
-        Adapter.Codex or Adapter.Claude => "CLI",
-        Adapter.DeepSeekHarness or Adapter.Acp => "ACP",
-        _ => Local ? Words.T("本机规则", "Offline") : "API"
-    };
-    [JsonIgnore]
-    public string Setting => Kind switch
-    {
-        Adapter.OpenAi => "OPENAI_API_KEY",
-        Adapter.Grok => "XAI_API_KEY",
-        Adapter.Gemini => "GEMINI_API_KEY",
-        Adapter.DeepSeek => "DEEPSEEK_API_KEY",
-        _ => ""
-    };
-    [JsonIgnore]
-    public string Host => Kind switch
-    {
-        Adapter.OpenAi => "https://api.openai.com/v1/chat/completions",
-        Adapter.Gemini => "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
-        Adapter.Grok => "https://api.x.ai/v1/chat/completions",
-        Adapter.DeepSeek => "https://api.deepseek.com/chat/completions",
-        _ => Location
-    };
+    [JsonIgnore] public string Transport => Local ? Words.T("本机规则", "Offline") : IsAcp ? "ACP" : IsApi ? "API" : "CLI";
+    [JsonIgnore] public string Setting => IsApi ? Provider!.Option : "";
+    [JsonIgnore] public string Host => Provider?.Resolve(Location) ?? Location;
+    [JsonIgnore] public bool KeyOptional => Provider?.CustomUrl == true;
     [JsonIgnore] public bool HasKey => SealedKey.Length > 0 || (Setting.Length > 0 && !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(Setting)));
     [JsonIgnore]
     public bool Ready => Local || (IsApi ?
-        ApiAdapter.ValidEndpoint(Host) && !string.IsNullOrWhiteSpace(Model) && (HasKey || Kind == Adapter.Compatible) :
+        Provider!.Allows(Host) && !string.IsNullOrWhiteSpace(Model) && (HasKey || KeyOptional) :
         Path.IsPathFullyQualified(Location) && File.Exists(Location) && ProcessAdapter.Allowed(this));
     public static string Locate(string file)
     {
@@ -118,6 +98,7 @@ internal sealed record Recipe(string Name, Flow Flow, List<Seat> Seats, string L
 internal sealed class Settings
 {
     public bool Chinese { get; set; } = Words.Zh;
+    public string HistoryFolder { get; set; } = "";
     public List<Agent> Agents { get; set; } = Agent.Initial();
     public List<Recipe> Teams { get; set; } = [];
     public int TimeoutMinutes { get; set; } = 10;

@@ -13,7 +13,7 @@ $check = Start-Process -FilePath .\TaskChoir.exe -ArgumentList '--verify' -Windo
 $check.ExitCode
 ```
 
-A zero exit code means the app loaded its resources, ran the three offline tools and read the resulting record in an isolated temporary folder.
+A zero exit code means the app loaded its resources, ran the built-in C# pagination exercise and read the resulting record in an isolated temporary folder.
 
 ## Project map
 
@@ -21,8 +21,10 @@ A zero exit code means the app loaded its resources, ran the three offline tools
 | --- | --- |
 | `TaskChoir/Core/Conductor.cs` | Stages, dependencies, concurrency, cancellation, retry and prompt boundaries |
 | `TaskChoir/Core/Store.cs` | Local settings, history, key protection and report export |
+| `TaskChoir/Core/PaginationDemo.cs` | Offline reproduction, patch and boundary checks for the C# example |
 | `TaskChoir/Core/TeamFile.cs` | Versioned, portable role templates |
-| `TaskChoir/Adapters` | Local CLI, ACP and Chat Completions integrations |
+| `TaskChoir/Core/Providers.cs` | Provider directory, search and regional endpoint configuration |
+| `TaskChoir/Adapters` | Local CLI, ACP and model API transports |
 | `TaskChoir/Workbench.cs`, `Compose.cs`, `Results.cs` | WPF navigation, session editor and results |
 | `TaskChoir.Tests` | Offline checks, subprocess fixtures and offscreen WPF renders |
 | `tools/release.ps1` | Windows x64 packaging and verification |
@@ -31,4 +33,4 @@ For Windows development, use a .NET 10 SDK. Run `dotnet run --project TaskChoir.
 
 When proposing an adapter, identify its transport, show how the user can see the destination before sending, and include cases for cancellation, bad responses and partial results. Avoid unattended model calls. Keep both Chinese and English labels usable at laptop screen sizes.
 
-The release bundles include the runtime notices. No separate project-wide open-source license is granted in this preview.
+TaskChoir is distributed under the [MIT License](LICENSE). Release bundles also include the runtime licenses and third-party notices.

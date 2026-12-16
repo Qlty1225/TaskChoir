@@ -1,6 +1,7 @@
 using System.IO;
 using System.Runtime.CompilerServices;
 using System.Windows;
+using System.Windows.Shell;
 using static TaskChoir.Words;
 
 [assembly: InternalsVisibleTo("TaskChoir.Tests")]
@@ -9,6 +10,8 @@ namespace TaskChoir;
 
 public partial class App : Application
 {
+    internal static string ProductVersion { get; } = typeof(App).Assembly.GetName().Version!.ToString(3);
+
     private Mutex? instance;
     private EventWaitHandle? activate;
     private RegisteredWaitHandle? waiter;
@@ -31,24 +34,9 @@ public partial class App : Application
             var store = new Store(Store.DefaultRoot);
             var prefs = store.ReadSettings();
             Zh = prefs.Chinese;
-            var screen = SystemParameters.WorkArea;
             var shell = new Workbench(store, prefs);
-            var win = new Window
-            {
-                Title = "TaskChoir",
-                Content = shell,
-                Background = Ui.Paint(Ui.CanvasColor),
-                WindowStartupLocation = WindowStartupLocation.CenterScreen,
-                Width = Math.Min(screen.Width, 1320),
-                Height = Math.Min(screen.Height, 884),
-                MinWidth = Math.Min(screen.Width, 880),
-                MinHeight = Math.Min(screen.Height, 570),
-                WindowState = screen.Width < 1260 || screen.Height < 825 ? WindowState.Maximized : WindowState.Normal,
-                Icon = Ui.Logo(32).Source
-            };
+            var win = CreateDesktopWindow(shell);
             MainWindow = win;
-            win.Closing += (_, a) => shell.OnClosing(win, a);
-            win.PreviewKeyDown += (_, k) => shell.Shortcut(k);
             waiter = ThreadPool.RegisterWaitForSingleObject(activate, (_, _) => Dispatcher.BeginInvoke(() =>
             {
                 if (win.WindowState == WindowState.Minimized) win.WindowState = WindowState.Normal;
@@ -62,6 +50,40 @@ public partial class App : Application
                 "\n\n" + Store.DefaultRoot + "\n" + ex.GetType().Name, "TaskChoir", MessageBoxButton.OK, MessageBoxImage.Error);
             Shutdown(1);
         }
+    }
+    internal static Window CreateDesktopWindow(Workbench shell)
+    {
+        var screen = SystemParameters.WorkArea;
+        var win = new Window
+        {
+            Title = "TaskChoir",
+            Content = shell,
+            WindowStyle = WindowStyle.None,
+            ResizeMode = ResizeMode.CanResize,
+            BorderThickness = new Thickness(0),
+            Background = Ui.Paint(Ui.CanvasColor),
+            WindowStartupLocation = WindowStartupLocation.CenterScreen,
+            Width = Math.Min(screen.Width, 1320),
+            Height = Math.Min(screen.Height, 884),
+            MinWidth = Math.Min(screen.Width, 880),
+            MinHeight = Math.Min(screen.Height, 570),
+            WindowState = screen.Width < 1260 || screen.Height < 825 ? WindowState.Maximized : WindowState.Normal,
+            Icon = Ui.Logo(32).Source
+        };
+        // Windows keeps its drag, double-click, snap and resize hit testing.
+        WindowChrome.SetWindowChrome(win, new WindowChrome
+        {
+            CaptionHeight = 50,
+            ResizeBorderThickness = new Thickness(6),
+            CornerRadius = new CornerRadius(0),
+            GlassFrameThickness = new Thickness(0),
+            UseAeroCaptionButtons = false
+        });
+        win.StateChanged += (_, _) => shell.UpdateCaption(win.WindowState);
+        win.Closing += (_, a) => shell.OnClosing(win, a);
+        win.PreviewKeyDown += (_, k) => shell.Shortcut(k);
+        shell.UpdateCaption(win.WindowState);
+        return win;
     }
     // Release checks run through the actual bundled Windows app, with the
     // resources it will use at launch. There is no visible window or real job.
@@ -78,11 +100,20 @@ public partial class App : Application
             await new Conductor(new AgentRunner(), TimeSpan.FromSeconds(10)).Execute(run, prefs.Agents);
             store.Write(run);
             var control = new Workbench(store, prefs);
+            var host = CreateDesktopWindow(control);
+            host.ShowInTaskbar = false;
+            host.ShowActivated = false;
+            host.WindowState = WindowState.Normal;
+            new System.Windows.Interop.WindowInteropHelper(host).EnsureHandle();
             var area = new Size(1220, 780);
             control.Measure(area); control.Arrange(new Rect(area)); control.UpdateLayout();
             var frame = new System.Windows.Media.Imaging.RenderTargetBitmap(1220, 780, 96, 96, System.Windows.Media.PixelFormats.Pbgra32);
             frame.Render(control);
-            return store.Load().Single().Done && run.Parts.Count == 3 && control.ActualWidth > 1000 && Ui.Logo(32).Source != null;
+            bool ok = store.Load().Single().Done && run.Parts.Count == 3 &&
+                run.Parts[2].Answer.Contains("4/4") && !host.IsVisible && WindowChrome.GetWindowChrome(host) != null &&
+                control.ActualWidth > 1000 && Ui.Logo(32).Source != null;
+            host.Close();
+            return ok;
         }
         finally { temp.Delete(recursive: true); }
     }

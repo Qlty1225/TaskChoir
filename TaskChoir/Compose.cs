@@ -55,10 +55,20 @@ internal sealed partial class Workbench
     }
     private UIElement Compose()
     {
-        var title = sample ? T("用一份纪要试跑", "Try a meeting recap") : T("创建协作任务", "Create a session");
-        var hint = sample ? T("3 个本地工具独立分析文本，全程不调用模型。", "Three offline tools. No keys or AI calls.") :
-            T("给出共同目标，再为每位成员分配工作。", "Set a shared goal, then assign each member a role.");
-        var header = Col(Txt(title, 24, Ink, true), Space(3), Txt(hint, 13, Muted, false, true), Space(14));
+        bool pagination = sample && PaginationDemo.PageSize(draft.Text) > 0;
+        var title = Txt(T("创建协作任务", "Create a session"), 24, Ink, true);
+        var hint = Txt(T("给出共同目标，再为每位成员分配工作。", "Set a shared goal, then assign each member a role."), 13, Muted, false, true);
+        void DescribeDemo()
+        {
+            title.Text = pagination ? T("修复 C# 分页查询", "Fix C# pagination") : T("本地文本检查", "Offline text checks");
+            hint.Text = pagination
+                ? T("试改 pageSize（2–22），观察重复条数和边界用例。只运行内置逻辑，不执行输入代码。",
+                    "Try a pageSize of 2–22. Only the built-in simulation runs. Pasted code is never executed.")
+                : T("自定义文本使用规则提取行动项、风险和数字。点击「还原示例」返回分页练习。",
+                    "Custom text uses action, risk and number rules. Select Reset for the pagination exercise.");
+        }
+        if (sample) DescribeDemo();
+        var header = Col(title, Space(3), hint, Space(14));
         var left = Col(header, Composer(), Space(18));
         if (!sample)
         {
@@ -66,9 +76,21 @@ internal sealed partial class Workbench
             left.Children.Add(Columns(Enum.GetValues<Flow>().Select(FlowButton).ToList(), 10));
             left.Children.Add(Space(16));
         }
-        left.Children.Add(Assignments());
+        var assignments = new Border { Child = Assignments() };
+        left.Children.Add(assignments);
         left.Margin = new Thickness(0, 0, 23, 0);
-        var right = Col(Roster(), Space(14), LaunchCard());
+        var roster = new Border { Child = Roster() };
+        var right = Col(roster, Space(14), LaunchCard());
+        if (sample && composer != null)
+            composer.TextChanged += (_, _) =>
+            {
+                bool next = PaginationDemo.PageSize(draft.Text) > 0;
+                if (pagination == next) return;
+                pagination = next;
+                DescribeDemo();
+                assignments.Child = Assignments();
+                roster.Child = Roster();
+            };
         var frame = new Grid();
         frame.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         frame.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(.446, GridUnitType.Star), MinWidth = 249, MaxWidth = 319 });
@@ -138,7 +160,8 @@ internal sealed partial class Workbench
         card.VerticalContentAlignment = VerticalAlignment.Top;
         AutomationProperties.SetName(card, flow.Caption()); return card;
     }
-    private static string LocalRole(Agent a) => a.Kind switch
+    private string MemberLabel(Agent a) => a.Local && PaginationDemo.PageSize(draft.Text) > 0 ? PaginationDemo.Label(a.Kind) : a.Label;
+    private string LocalRole(Agent a) => PaginationDemo.PageSize(draft.Text) > 0 ? PaginationDemo.Role(a.Kind) : a.Kind switch
     {
         Adapter.Actions => T("提取负责人、待办和截止日期所在的行", "Find owners, actions and deadlines"),
         Adapter.Risks => T("提取依赖、阻塞和风险提示", "Identify risks, blockers and dependencies"),
@@ -164,7 +187,7 @@ internal sealed partial class Workbench
             int at = i;
             var seat = draft.Seats[at];
             var a = byId[seat.AgentId];
-            var label = Spread(Row(Avatar(a, 32), X(10)), Txt(a.Label, 13.5, Ink, true), true);
+            var label = Spread(Row(Avatar(a, 32), X(10)), Txt(MemberLabel(a), 13.5, Ink, true), true);
             var remove = Row();
             if (draft.Mode == Flow.Relay)
             {
@@ -233,11 +256,12 @@ internal sealed partial class Workbench
         {
             bool on = draft.Seats.Any(s => s.AgentId == member.Id), ready = member.Ready;
             var desc = member.Local ? member.Transport : member.Transport + "  ·  " + (ready ? T("已配置", "Configured") : T("待接入", "Set up"));
-            var text = Col(Txt(member.Label, 13.5, Ink, true), Txt(desc, 11.5, ready ? Mint : Muted));
+            string label = MemberLabel(member);
+            var text = Col(Txt(label, 13.5, Ink, true), Txt(desc, 11.5, ready ? Mint : Muted));
             var left = Spread(Row(Avatar(member, 34), X(10)), text, true);
             var choice = Click(Spread(left, ready ? CheckMark(on) : Symbol("\uE76C", 12, Muted)), () => Toggle(member), on ? "#F4F2FF" : White, Clear, 9, 9);
-            choice.ToolTip = member.Label + " · " + (ready ? T("切换选中状态", "Toggle selection") : T("配置连接", "Configure connection"));
-            AutomationProperties.SetName(choice, $"{member.Label} {desc}");
+            choice.ToolTip = label + " · " + (ready ? T("切换选中状态", "Toggle selection") : T("配置连接", "Configure connection"));
+            AutomationProperties.SetName(choice, $"{label} {desc}");
             choice.Margin = new Thickness(0, 0, 0, 2); list.Children.Add(choice);
         }
         var heading = Spread(Row(Txt(T("参与成员", "Members"), 15, Ink, true), X(8), Pill($"{draft.Seats.Count} / 6")),

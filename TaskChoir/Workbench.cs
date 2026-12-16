@@ -5,6 +5,7 @@ using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Shell;
 using System.Windows.Threading;
 using static TaskChoir.Ui;
 using static TaskChoir.Words;
@@ -22,6 +23,11 @@ internal sealed partial class Workbench : UserControl
     private readonly Grid surface = new();
     private readonly Border body = new();
     private readonly Border side = new() { Background = Paint(Navy) };
+    private readonly Border caption = new()
+    {
+        HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top,
+        Margin = new Thickness(0, 9, 9, 0)
+    };
     private readonly Border layer = new() { Background = Paint("#6521243C"), Visibility = Visibility.Collapsed };
     private readonly Border toast = new()
     {
@@ -48,18 +54,24 @@ internal sealed partial class Workbench : UserControl
     internal Workbench(Store local, Settings settings, IRunner? executor = null)
     {
         store = local; prefs = settings; runner = executor ?? new AgentRunner();
+        Zh = prefs.Chinese;
         FontFamily = Ui.Font; FontSize = 14; Foreground = Paint(Ink); Background = Paint(CanvasColor);
         UseLayoutRounding = true; SnapsToDevicePixels = true; TextOptions.SetTextFormattingMode(this, TextFormattingMode.Display);
         records = store.Load(); Reindex();
         ResetDraft();
         var main = Spread(side, body, true);
         side.Width = 206;
-        surface.Children.Add(main); surface.Children.Add(layer); surface.Children.Add(toast); Content = surface;
+        WindowChrome.SetIsHitTestVisibleInChrome(caption, true);
+        WindowChrome.SetIsHitTestVisibleInChrome(layer, true);
+        surface.Children.Add(main); surface.Children.Add(layer); surface.Children.Add(caption); surface.Children.Add(toast); Content = surface;
         popTimer.Tick += (_, _) => { toast.Visibility = Visibility.Collapsed; popTimer.Stop(); };
         clock.Tick += (_, _) => { foreach (var p in timers) p.Value.Text = p.Key.Duration; };
         SizeChanged += (_, _) => side.Width = ActualWidth < 1100 ? 174 : 210;
         Draw();
-        if (store.Unreadable > 0) Notify(T($"有 {store.Unreadable} 条本地记录未能加载，原文件已保留。", $"{store.Unreadable} unreadable records left untouched."));
+        if (store.HistoryUnavailable)
+            Notify(T("记录目录不可用。请在偏好设置中重新选择。", "History folder unavailable. Choose a folder in Settings."));
+        else if (store.Unreadable > 0)
+            Notify(T($"有 {store.Unreadable} 条记录未能加载，原文件已保留。", $"{store.Unreadable} unreadable records left untouched."));
     }
     private void Reindex() { byId.Clear(); foreach (var a in prefs.Agents) byId[a.Id] = a; }
     private void Notify(string text)
@@ -102,9 +114,11 @@ internal sealed partial class Workbench : UserControl
         };
         FrameworkElement toolbar = view == View.Compose ? ComposeBar() : Btn(T("新建任务", "New task"), NewTask, "\uE710", "main", true);
         toolbar.VerticalAlignment = VerticalAlignment.Center;
-        var header = Box(Spread(Txt(title, 17, Ink, true), toolbar), White, 0, 0);
-        header.BorderThickness = new Thickness(0, 0, 0, 1); header.Height = 60;
-        header.Padding = new Thickness(30, 0, 30, 0);
+        WindowChrome.SetIsHitTestVisibleInChrome(toolbar, true);
+        UpdateCaption(Window.GetWindow(this)?.WindowState ?? WindowState.Normal);
+        var header = Box(Spread(Txt(title, 17, Ink, true), toolbar), CanvasColor, 0, 0, Clear);
+        header.Height = 56;
+        header.Padding = new Thickness(30, 0, 158, 0);
         UIElement panel = view switch
         {
             View.Compose => Compose(),
@@ -122,6 +136,27 @@ internal sealed partial class Workbench : UserControl
         if (offset > 0) currentScroll.ScrollToVerticalOffset(offset);
     }
     private ScrollViewer? currentScroll;
+    internal void UpdateCaption(WindowState state)
+    {
+        Button WindowButton(string id, string label, string glyph, Action<Window> command)
+        {
+            var button = new Button
+            {
+                Name = id, ToolTip = label, Content = glyph,
+                Style = (Style)FindResource("WindowButton")
+            };
+            AutomationProperties.SetName(button, label);
+            AutomationProperties.SetAutomationId(button, id);
+            button.Click += (_, _) => { if (Window.GetWindow(this) is { } window) command(window); };
+            return button;
+        }
+        var zoom = state == WindowState.Maximized
+            ? WindowButton("RestoreWindow", T("还原窗口", "Restore"), "\uE923", SystemCommands.RestoreWindow)
+            : WindowButton("MaximizeWindow", T("最大化", "Maximize"), "\uE922", SystemCommands.MaximizeWindow);
+        caption.Child = Row(
+            WindowButton("MinimizeWindow", T("最小化", "Minimize"), "\uE921", SystemCommands.MinimizeWindow),
+            zoom, WindowButton("CloseWindow", T("关闭窗口", "Close window"), "\uE8BB", SystemCommands.CloseWindow));
+    }
     private void Sidebar()
     {
         var dock = new DockPanel { Margin = new Thickness(13, 19, 13, 15) };
@@ -143,9 +178,8 @@ internal sealed partial class Workbench : UserControl
         Top(Nav(View.History, T("任务记录", "History"), "\uE81C"));
         Top(Space(18)); Top(Rule("#36384C")); Top(Space(19));
         var head = Txt(T("最近协作", "RECENT"), 11.5, "#949AB7", true); head.Margin = new Thickness(12, 0, 0, 8); Top(head);
-        var switchLabel = Click(Row(Symbol("\uE774", 14, "#B8BDD0"), X(9), Txt(Zh ? "English" : "简体中文", 12.5, "#B8BDD0")), SwitchLanguage, Clear, Clear, 10, 8);
         var bottom = Col(Space(10), Rule("#36384C"), Space(9), Nav(View.Settings, T("偏好设置", "Settings"), "\uE713"),
-            Spread(switchLabel, Txt("v0.1", 11, "#939AB6")));
+            Space(4), Spread(LanguagePicker(sidebar: true), Row(X(7), Txt("v" + App.ProductVersion, 11, "#A3AAC7"))));
         DockPanel.SetDock(bottom, Dock.Bottom); dock.Children.Add(bottom);
         var recent = Col();
         foreach (var r in records.Take(15))
@@ -163,11 +197,33 @@ internal sealed partial class Workbench : UserControl
         }
         dock.Children.Add(Scroll(recent)); side.Child = dock;
     }
-    private void SwitchLanguage()
+    private ComboBox LanguagePicker(bool sidebar = false)
     {
-        Zh = !Zh; prefs.Chinese = Zh; Safe(SavePrefs);
+        string title = T("界面语言", "Language");
+        var picker = Pick(["简体中文", "English"], Zh ? 0 : 1, i => SetLanguage(i == 0), title);
+        picker.Name = sidebar ? "SidebarLanguage" : "SettingsLanguage";
+        AutomationProperties.SetAutomationId(picker, picker.Name);
+        picker.Style = (Style)FindResource("LanguagePicker");
+        picker.ToolTip = title + " · " + picker.SelectedItem;
+        if (sidebar)
+        {
+            picker.Background = Paint("#292B45");
+            picker.BorderBrush = Paint("#40435D");
+            picker.Foreground = Paint("#EAEAF7");
+            picker.FontSize = 12.5;
+        }
+        else picker.Width = 154;
+        return picker;
+    }
+    private void SetLanguage(bool chinese)
+    {
+        if (chinese == Zh) return;
+        popTimer.Stop();
+        toast.Visibility = Visibility.Collapsed;
+        prefs.Chinese = Zh = chinese;
+        Safe(SavePrefs);
         if (sample && draft.Text == demoText) draft.Text = demoText = Offline.Sample;
-        Draw();
+        Draw(true);
     }
     private void Modal(string heading, UIElement content, UIElement? footer = null, double width = 510, Action? cancel = null)
     {

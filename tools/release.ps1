@@ -13,6 +13,8 @@ try {
     if ($RuntimeVersion -notmatch '^10\.0\.\d+$') { throw "Expected a stable .NET 10 patch version" }
     $version = ([xml](Get-Content -LiteralPath "TaskChoir/TaskChoir.csproj" -Raw)).Project.PropertyGroup.Version
     if ($version -notmatch '^\d+\.\d+\.\d+$') { throw "Invalid application version" }
+    $manifestVersion = ([xml](Get-Content -LiteralPath "TaskChoir/app.manifest" -Raw)).assembly.assemblyIdentity.version
+    if ($manifestVersion -ne "$version.0") { throw "Application manifest version mismatch" }
     $options = @()
     if ($PackageSource) { $options += @("--source", $PackageSource) }
     $name = "TaskChoir-$version-win-x64"
@@ -46,13 +48,12 @@ try {
     Copy-RuntimeLicense "microsoft.netcore.app.runtime.win-x64" "LICENSE.TXT" "LICENSE-dotnet.txt"
     Copy-RuntimeLicense "microsoft.netcore.app.runtime.win-x64" "THIRD-PARTY-NOTICES.TXT" "THIRD-PARTY-NOTICES.txt"
     Copy-RuntimeLicense "microsoft.windowsdesktop.app.runtime.win-x64" "LICENSE" "LICENSE-windowsdesktop.txt"
-    Copy-Item -LiteralPath "README.md","README.zh-CN.md" -Destination $bundle
-    if (Test-Path -LiteralPath "LICENSE") { Copy-Item -LiteralPath "LICENSE" -Destination $bundle }
+    Copy-Item -LiteralPath "README.md","README.en.md","README.zh-CN.md","CHANGELOG.md","CONTRIBUTING.md","SECURITY.md","LICENSE" -Destination $bundle
     foreach($dir in "examples","docs") {
         $target = Join-Path $bundle $dir
         New-Item -ItemType Directory -Path $target | Out-Null
-        $items = if($dir -eq "examples") { @("code-audit.choir.json","editorial-relay.choir.json","launch-review.choir.json","decision-room.zh.choir.json") }
-                 else { @("connections.md","workspace.png","workspace.zh.png","offline.png","mark.png") }
+        $items = if($dir -eq "examples") { @("code-audit.choir.json","feature-relay.choir.json","bug-fix.choir.json","bug-fix.zh.choir.json") }
+                 else { @("connections.md","workspace.png","workspace.zh.png","offline.png","offline.zh.png","providers.png","providers.zh.png","mark.png") }
         foreach($item in $items){Copy-Item -LiteralPath (Join-Path $root "$dir/$item") -Destination $target}
     }
     $zip = Join-Path $out "$name.zip"
@@ -61,6 +62,9 @@ try {
     $check = Join-Path $temp "unpacked"
     [IO.Compression.ZipFile]::ExtractToDirectory($buildArchive,$check)
     $exe = Join-Path $check "TaskChoir/TaskChoir.exe"
+    if ((Get-Item -LiteralPath $exe).VersionInfo.FileVersion -ne "$version.0") {
+        throw "Packaged executable version mismatch"
+    }
     $process = Start-Process -FilePath $exe -ArgumentList "--verify" -WindowStyle Hidden -PassThru
     if (!$process.WaitForExit(60000)) {
         Stop-Process -InputObject $process

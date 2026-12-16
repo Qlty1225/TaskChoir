@@ -178,10 +178,11 @@ internal static class Ui
         var shade = shades[agent.Label.Aggregate(0, (total, c) => (total * 31 + c) % shades.Length)];
         (string glyph, string back, string fore) = agent.Kind switch
         {
+            Adapter.OpenAi or Adapter.OpenAiResponses => ("AI", "#E0F7EF", "#12795F"),
             Adapter.Codex => ("C", "#DAF5EE", "#14725B"),
             Adapter.DeepSeekHarness or Adapter.DeepSeek => ("D", "#DFECFF", "#2865D8"),
-            Adapter.Claude => ("Cl", "#FFF0E6", "#B45327"),
-            Adapter.Gemini => ("G", "#EDE6FF", "#7D46C7"),
+            Adapter.Claude or Adapter.Anthropic => ("Cl", "#FFF0E6", "#B45327"),
+            Adapter.Gemini or Adapter.GeminiCli => ("G", "#EDE6FF", "#7D46C7"),
             Adapter.Grok => ("X", "#E9EBF1", "#212536"),
             Adapter.Actions => ("\uE9D5", "#EAE8FF", "#6253DF"),
             Adapter.Risks => ("\uE7BA", "#FFF0DE", "#B26016"),

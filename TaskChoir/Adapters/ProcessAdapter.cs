@@ -10,9 +10,10 @@ internal static class ProcessAdapter
 {
     internal static bool Allowed(Agent a)
     {
-        if (!Path.IsPathFullyQualified(a.Location) || a.Location.StartsWith(@"\\", StringComparison.Ordinal)) return false;
+        if (a.Provider is not { IsApi: false } provider || !Path.IsPathFullyQualified(a.Location) ||
+            a.Location.StartsWith(@"\\", StringComparison.Ordinal)) return false;
         if (Path.GetExtension(a.Location).Equals(".exe", StringComparison.OrdinalIgnoreCase)) return true;
-        return a.Kind == Adapter.DeepSeekHarness && Path.GetFileName(a.Location).Equals("dsh.cmd", StringComparison.OrdinalIgnoreCase)
+        return provider.HasLauncher && Path.GetFileName(a.Location).Equals(provider.Address + ".cmd", StringComparison.OrdinalIgnoreCase)
             && a.Location.IndexOfAny(['"', '%', '!', '&', '|', '<', '>', '^', '\r', '\n']) == -1;
     }
 
@@ -34,8 +35,8 @@ internal static class ProcessAdapter
             StandardErrorEncoding = encoding
         };
         void Add(params string[] args) { foreach (string arg in args) info.ArgumentList.Add(arg); }
-        // A prompt never becomes part of a command line. The only batch entry
-        // supported is the fixed ACP profile shipped with DeepSeek Harness.
+        // Only a recognized launcher with catalog-owned arguments may use cmd.
+        // Models, tasks and user-specified arguments never enter the shell.
         switch (a.Kind)
         {
             case Adapter.Codex:
@@ -47,24 +48,31 @@ internal static class ProcessAdapter
                 Add("-p", "--output-format", "json", "--tools", "", "--no-session-persistence");
                 if (a.Model.Length > 0) Add("--model", a.Model);
                 break;
-            case Adapter.DeepSeekHarness:
-                if (a.Location.EndsWith(".cmd", StringComparison.OrdinalIgnoreCase))
-                {
-                    info.FileName = Path.Combine(Environment.SystemDirectory, "cmd.exe");
-                    info.Arguments = "/d /s /c \"\"" + a.Location + "\" --profile acp\"";
-                }
-                else Add("--profile", "acp");
-                break;
             case Adapter.Acp:
                 foreach (var flag in a.Arguments.Replace("\r", "").Split('\n', StringSplitOptions.RemoveEmptyEntries)) Add(flag);
                 break;
-            default: throw new InvalidOperationException("Unknown adapter.");
+            default:
+                if (a.Provider is not { HasLauncher: true } provider) throw new InvalidOperationException("Unknown adapter.");
+                if (a.Location.EndsWith(".cmd", StringComparison.OrdinalIgnoreCase))
+                {
+                    info.FileName = Path.Combine(Environment.SystemDirectory, "cmd.exe");
+                    info.Arguments = "/d /v:off /s /c \"\"" + a.Location + "\" " + provider.Option + "\"";
+                }
+                else Add(provider.Option.Split(' ', StringSplitOptions.RemoveEmptyEntries));
+                break;
         }
         foreach (var key in new[] { "CODEX_THREAD_ID", "CODEX_INTERNAL_ORIGINATOR_OVERRIDE", "CLAUDECODE" }) info.Environment.Remove(key);
-        if (a.Kind != Adapter.Codex) info.Environment.Remove("OPENAI_API_KEY");
-        if (a.Kind != Adapter.DeepSeekHarness) info.Environment.Remove("DEEPSEEK_API_KEY");
-        info.Environment.Remove("GEMINI_API_KEY");
-        info.Environment.Remove("XAI_API_KEY");
+        foreach (var entry in Providers.All.Where(p => p.IsApi && p.Option.Length != 0))
+        {
+            bool own = (a.Kind, entry.Option) switch
+            {
+                (Adapter.Codex, "OPENAI_API_KEY") or (Adapter.Claude, "ANTHROPIC_API_KEY") or
+                (Adapter.DeepSeekHarness, "DEEPSEEK_API_KEY") or (Adapter.GeminiCli, "GEMINI_API_KEY") or
+                (Adapter.KimiCode, "MOONSHOT_API_KEY") or (Adapter.QwenCode, "DASHSCOPE_API_KEY") => true,
+                _ => false
+            };
+            if (!own) info.Environment.Remove(entry.Option);
+        }
         return info;
     }
 
@@ -83,7 +91,7 @@ internal static class ProcessAdapter
         _ = process.StandardError.BaseStream.CopyToAsync(Stream.Null, token).ContinueWith(t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
         try
         {
-            if (request.Agent.Kind is Adapter.DeepSeekHarness or Adapter.Acp)
+            if (request.Agent.IsAcp)
             {
                 var output = await SpeakAcp(process.StandardOutput, process.StandardInput, request, token);
                 process.StandardInput.Close();
@@ -171,7 +179,7 @@ internal static class ProcessAdapter
             return Send(new { jsonrpc = "2.0", id, method, @params = args });
         }
         Task Prompt() => Call(4, "session/prompt", new { sessionId = session, prompt = new[] { new { type = "text", text = request.Prompt } } });
-        await Call(1, "initialize", new { protocolVersion = 1, clientCapabilities = new { }, clientInfo = new { name = "TaskChoir", version = "0.1.0" } });
+        await Call(1, "initialize", new { protocolVersion = 1, clientCapabilities = new { }, clientInfo = new { name = "TaskChoir", version = App.ProductVersion } });
         while (await reader.ReadLineAsync(token) is { } line)
         {
             token.ThrowIfCancellationRequested();

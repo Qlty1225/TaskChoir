@@ -1,0 +1,11 @@
+{
+  "Version": 1,
+  "Name": "Developer and tester",
+  "Workflow": "Review",
+  "Roles": [
+    "Reproduce the bug, explain the root cause and propose a minimal patch. Compare the original and corrected outputs.",
+    "Review the patch as a test engineer. Write a regression test that fails before the fix, cover edge cases and identify any tests that were not run."
+  ],
+  "Limit": 2,
+  "Synthesis": 1
+}
