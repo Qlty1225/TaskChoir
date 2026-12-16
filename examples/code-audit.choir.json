@@ -1,0 +1,12 @@
+{
+  "Version": 1,
+  "Name": "Independent code review",
+  "Workflow": "Parallel",
+  "Roles": [
+    "Check functional correctness. Report the file, line and a realistic failing case for each finding.",
+    "Review test coverage and edge cases. Suggest a minimal regression test for each high-impact gap.",
+    "Identify performance or maintenance risks. Separate observations from hypotheses and give verification steps."
+  ],
+  "Limit": 3,
+  "Synthesis": 0
+}
