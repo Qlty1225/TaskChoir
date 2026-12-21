@@ -92,14 +92,19 @@ internal static partial class Checks
             var launcher = new Agent { Kind = p.Kind, Location = Path.Combine(sandbox, p.Address + ".cmd"), Arguments = "ignored", Model = "fixture-model" };
             var request = new Request(launcher, "synthetic brief", "", sandbox, false);
             var cmd = ProcessAdapter.LaunchInfo(request);
-            var executable = launcher with { Location = Environment.ProcessPath! };
+            // With "dotnet TaskChoir.Tests.dll" ProcessPath points at the .NET
+            // host, which is not the test binary implementing the ACP protocol.
+            var executable = launcher with { Location = Path.Combine(AppContext.BaseDirectory, "TaskChoir.Tests.exe") };
             var process = ProcessAdapter.LaunchInfo(request with { Agent = executable });
             Check(cmd.Arguments.EndsWith(p.Option + "\"") && !cmd.Arguments.Contains("synthetic") && !cmd.Arguments.Contains("ignored") &&
                 !ProcessAdapter.Allowed(launcher with { Location = Path.Combine(sandbox, "different.cmd") }) &&
                 process.ArgumentList.SequenceEqual(p.Option.Split(' ')), $"fixed launcher for {p.Name}");
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-            var answer = await ProcessAdapter.Run(request with { Agent = executable }, timeout.Token);
-            Check(answer.Text == "acp-response" && answer.Model == "fixture-model", $"independent ACP subprocess for {p.Name}");
+            var capture = CallTrace.Begin(executable, 1, false);
+            var answer = await ProcessAdapter.Run(request with { Agent = executable, Trace = capture }, timeout.Token);
+            Check(answer.Text == "acp-response" && answer.Model == "" && capture.Data.ReportedModel == null &&
+                capture.Data.RequestedModel == "fixture-model" && capture.Data.ModelSource == ModelEvidence.Selection &&
+                capture.Data.SessionId == "test-session" && capture.Data.ProcessId > 0, $"ACP acknowledgement does not invent model evidence for {p.Name}");
         }
     }
 }

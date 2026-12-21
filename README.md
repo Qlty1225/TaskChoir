@@ -1,136 +1,127 @@
 <p align="center">
-  <img alt="TaskChoir" src="docs/mark.png" width="72">
+  <img src="docs/mark.png" width="76" alt="TaskChoir">
 </p>
 
 <h1 align="center">TaskChoir</h1>
-<p align="center"><strong>在一个 Windows 桌面窗口里，让多个 Agent 分工、互审并汇总同一项任务。</strong></p>
+
 <p align="center">
-  <a href="https://github.com/Qlty1225/TaskChoir/releases/latest">下载 Windows x64 版</a> ·
-  <a href="README.en.md">English</a> ·
-  <a href="README.zh-CN.md">中文操作指南</a> ·
-  <a href="docs/connections.md">接入说明</a> ·
-  <a href="examples">团队模板</a>
+  <strong>在 Windows 上把一个目标交给多个 AI Agent，随时查看进度、补充要求或接管。</strong>
+</p>
+<p align="center">
+  <a href="https://github.com/Qlty1225/TaskChoir/releases/download/v1.0.0/TaskChoir-1.0.0-win-x64.zip"><strong>下载 v1.0.0 · Windows x64</strong></a>
+  · <a href="https://github.com/Qlty1225/TaskChoir/releases/tag/v1.0.0">发布说明</a>
+  · <a href="README.zh-CN.md">中文指南</a>
+  · <a href="README.en.md">English</a>
+  · <a href="docs/connections.md">接入指南</a>
+  · <a href="LICENSE">MIT</a>
 </p>
 
-## 项目解决什么问题
+把 Codex、Claude Code、支持 ACP 的客户端、云端 API 和本地模型放在同一张协作台上。写一次任务说明，选出参与成员。主控负责拆解、分派和复核，你可以在发送前核对每个人会收到什么。
 
-修复一个缺陷时，你可能希望一个 Agent 定位根因，另一个复现问题，第三个补回归测试。TaskChoir 让它们在同一份任务说明上协作，省去在多个窗口间复制背景和转发答复的步骤。你可以逐项检查每位成员的结论，决定哪些结果进入下一轮。
+![用三位示例成员核对免邮订单，右侧分别设置模型和推理强度](docs/workspace-goal-zh.png)
 
-![TaskChoir 协作台，三位成员分别负责后端开发、代码审查和测试](docs/workspace.zh.png)
-
-*截图使用三个测试配置。图中选择了交叉复核且未指定汇总者，预计调用 6 次。*
-
-## 主要功能
-
-| 协作方式 | 成员能看到什么 | 适合的任务 |
-| --- | --- | --- |
-| 并行分工 | 共同任务和自己的分工 | 分别检查功能、性能和测试覆盖 |
-| 交叉复核 | 先独立作答，再分别核对第一轮的全部答复 | 相互检查补丁和回归测试 |
-| 顺序接力 | 共同任务和排在自己之前的全部成果 | 定义接口 → 提出实现 → 编写测试 |
-
-- **控制分工和调用次数**　每项任务可选 1 至 6 位成员。可调并发上限、接力顺序和最终汇总者。交叉复核与顺序接力至少需要两位成员。
-- **连接自己的工具**　搜索编程客户端、模型 API、托管平台和本地服务。可为同一个模型建立多个成员，分别设置角色和默认分工。
-- **处理单个步骤**　可停止一项或整个任务，单独重试失败或取消的步骤。上游成功后可继续尚未发送的依赖步骤。
-- **复用结果**　并排查看答复，勾选部分结果带入新草稿，搜索本机记录，导出 Markdown 或文本，保存和分享团队模板。界面可切换简体中文和英文。
-
-## 可以接入哪些 AI
-
-「成员与连接」→「添加成员」提供 **56 个接入选项**。数量包含地区和协议版本，以及通用入口。下面列出常用选项，完整清单、认证方式和官方文档见[接入指南](docs/connections.md)。
-
-| 分类 | 接入示例 |
-| --- | --- |
-| 编程工具 | Codex CLI、DeepSeek Harness、Claude Code、Gemini CLI、GitHub Copilot CLI、Cursor CLI、OpenCode、Qwen Code、Kimi Code、Kilo Code |
-| 国内模型 | DeepSeek、通义千问、豆包、Kimi、智谱 GLM、MiniMax、腾讯混元、百度文心、讯飞星火、阶跃星辰、小米 MiMo、百川、零一万物 |
-| 国际模型 | OpenAI GPT、Anthropic Claude、Google Gemini、Grok、Perplexity、Mistral、Cohere，以及部分模型的国际接口 |
-| 模型平台 | OpenRouter、硅基流动、Azure OpenAI、Amazon Bedrock、Groq、Hugging Face、NVIDIA NIM 等 |
-| 本地模型 | Ollama、LM Studio、llama.cpp、vLLM，可用于已加载的 Llama、Gemma 等模型 |
-| 自定义接口 | Chat Completions、Responses、Messages，另可在编程工具中添加通用 ACP 服务 |
-
-<details>
-<summary>查看模型与编程工具选择器</summary>
-
-![可按名称和分类搜索接入方式](docs/providers.zh.png)
-
-</details>
-
-真实调用需要已配置的客户端或 API 权限。只接入文本交互，程序不会代替用户注册账号、购买额度或登录网页。
+<p align="center"><sub>实际应用界面，使用模拟成员和示例任务。文档中的测试目录已缩写。</sub></p>
 
 ## 安装方法
 
-1. 在 **Windows x64** 上打开 [GitHub Releases](https://github.com/Qlty1225/TaskChoir/releases/latest)，下载名称以 `-win-x64.zip` 结尾的文件。v1.0.0 的文件名为 `TaskChoir-1.0.0-win-x64.zip`。
-2. 解压 ZIP，打开其中的 `TaskChoir` 文件夹，双击 **TaskChoir.exe**。程序自带 .NET 运行库，无需另装 SDK、启动网页服务或打开浏览器。
-3. 左下角显示当前语言。点击「English」或「简体中文」可展开语言列表，勾号表示当前选择。也可以在「偏好设置」中切换，下次启动会保留选择。
-4. 首次试用可直接点击右上角的「本地示例」→「运行本地示例」。这一步只运行内置的分页测试，无需注册、联网或填写密钥。
+1. 下载 [Windows x64 压缩包](https://github.com/Qlty1225/TaskChoir/releases/download/v1.0.0/TaskChoir-1.0.0-win-x64.zip)，解压，打开其中的 `TaskChoir.exe`。包内含 .NET 运行时。
+2. 想先试用，点右上角 **本地示例 → 运行本地示例**。内置示例无需账号、密钥或网络。把 `pageSize` 从 20 改成 10，再看两页之间的重复记录如何从 19 条变成 9 条。
+3. 要接入自己的 Agent，打开 **成员与连接 → 添加成员**，选择已安装的程序或配置 API。回到协作台，勾选成员，填写目标，确认发送范围。
 
-Windows 程序尚未做数字签名。可在下载目录用 PowerShell 运行下列命令，将结果和发布页的同名 `.sha256` 文件核对。
+<details>
+<summary>校验下载文件</summary>
+
+Windows 程序尚未数字签名。可在下载目录打开 PowerShell，运行下列命令，将结果与同一版本的 [SHA-256 校验文件](https://github.com/Qlty1225/TaskChoir/releases/download/v1.0.0/TaskChoir-1.0.0-win-x64.zip.sha256) 对照。
 
 ```powershell
 Get-FileHash -Algorithm SHA256 .\TaskChoir-1.0.0-win-x64.zip
 ```
 
-## 使用方法
+</details>
 
-以开发工程师与测试工程师共同修复分页错误为例。
+## 让主控分工
 
-1. 在「成员与连接」中配置两个不同的成员。例如，选择已登录的 Codex CLI 和 DeepSeek Harness，或填写能访问的 API 模型。详见[接入说明](docs/connections.md)。
-2. 在「协作台」输入「修复 C# 分页查询。每页 20 条时，第二页有 19 条重复。请给出最小补丁和回归测试。」也可以用「添加文本」附上相关代码。任务和附件合计最多 64,000 个字符。
-3. 勾选两位成员，分别指定「复现错误并给出最小补丁」和「检查补丁，编写边界测试」。选择「交叉复核」，并发上限设为 2，在「最终汇总」选择第一位成员。
-4. 点击「开始协作」，检查接收方、工作目录和预计调用次数，再点「确认发送」。本例包含 2 次独立作答、2 次复核和 1 次汇总，共 **5 次调用**。
-5. 对照原始答复和汇总。勾选有用的答复后点击「带入下一轮」，可先编辑草稿再发送，也可直接「导出」本轮报告。
+> 3 件商品，每件 40 元。运费 6 元，满 100 元免邮。请列出计算过程，给出最终应付金额。
 
-也可在「团队预设」中导入[开发与测试双人复核模板](examples/bug-fix.zh.choir.json)，将两个角色分别绑定到本机成员。导入模板不会发送任务。
+新建任务选中两位以上成员时，默认使用主控协作。一位负责主控，其余是执行候选。主控可以只选需要的成员，独立工作可并行，有依赖的工作按顺序执行。
 
-## 输入输出示例
-
-切换到简体中文，选择「本地示例」→「运行本地示例」。下列输入和结果可以在没有模型账号的电脑上复现。
-
-```text
-开发任务 · 修复 C# 分页查询
-任务 ID 从 1 到 45，按升序排列，页码从 1 开始。
-int pageSize = 20;
-var rows = tasks.Skip(page - 1).Take(pageSize);
-第 2 页出现了第 1 页的记录。
-请复现问题，给出最小补丁并验证分页边界。
-```
-
-| 本地工具 | 实际结果 |
+| 你做什么 | 这个订单示例里发生了什么 |
 | --- | --- |
-| 问题复现 | 首页返回 ID 1–20，第二页返回 ID 2–21，重复了 19 条 |
-| 代码修复 | 第二页应跳过 20 条记录，修复后返回 ID 21–40 |
-| 回归测试 | 4/4 通过，覆盖首页、第二页、末页（ID 41–45）和空列表 |
+| 写下目标，点 **交给主控** | 确认收件人、调用上限和是否自动转交。也可只发规划请求，先看计划。 |
+| 核对分工 | 主控安排一位成员算小计，另一位根据小计判断运费。 |
+| 点 **接管并补充** | 当前已发请求继续。可以只给运费步骤补一句“核对免邮门槛，标明金额单位”。保存后仍需确认转交。 |
+| 查看结果 | 模拟首稿多算了 6 元运费。主控复核后安排一次返工，汇总得到 **3 × 40 + 0 = 120 元**。 |
 
-修复建议将页码差值乘以每页条数。
+该示例使用可重复的测试答复，共 6 次模拟调用。真实模型的计划、用量和结果会有差异。[查看主控配置](README.zh-CN.md#交给主控) · [查看补充要求](README.zh-CN.md#接管和补充要求)
 
-```csharp
-var rows = tasks.Skip((page - 1) * pageSize).Take(pageSize);
-```
+<details>
+<summary>展开查看分工调整和最终汇总</summary>
 
-![分页示例输出，包含代码修复、问题复现和回归测试](docs/offline.zh.png)
+![选中一个未发出的步骤，并补充金额单位](docs/team-amend-zh.png)
 
-把 `pageSize` 从 `20` 改为 `10` 后再运行，重复数会降为 9，修复后的第二页会变成 ID 11–20。内置练习支持每页 2 至 22 条。更改其余内容后，会切换为行动项、风险和数字提取。程序不会执行输入的代码。要分析自己的程序，请在「我的 Agent」中配置真实成员。
+![六步完成，返工一次，最终应付 120 元](docs/team-result-zh.png)
 
-## 更改任务记录保存位置
+</details>
 
-打开「偏好设置」→「任务记录保存位置」→「更改位置」，浏览选择或输入已有文件夹，点击「确认切换」。切换后只显示该目录中的任务记录。需要带上已有记录时，勾选「复制当前的记录」。原文件会保留，遇到同名但内容不同的记录时会停止复制。点击「恢复默认」可切回默认目录。
+## 桌面助手
 
-## 数据和使用范围
+在主窗口按 **Ctrl+J** 打开置顶助手。可以一边看其他窗口，一边口述问题、框选画面，或查看团队正在进行的步骤。
 
-- 同时运行一项任务。每个步骤发起独立请求，完成后显示文本。成员和角色由你指定。当前版本面向分析与评审，不会自动合并代码或修改项目文件。
-- 任务、答复、路径和分工在记录目录以明文保存，默认目录为 `%LOCALAPPDATA%\TaskChoir\History`。使用共享或同步目录时请注意隐私。连接配置与预设留在本机，已保存的 API 密钥使用 Windows 当前用户的数据保护功能加密。
-- 文本附件会并入共同任务，复核、接力和汇总还会把前序答复交给其他成员。本机程序保留自身权限。外部服务可能计费，停止请求不能保证远端立即停止计费。
-- 自动测试使用独立的 CLI 和 ACP 测试进程及模拟 API 响应。实际登录、额度和客户端版本需在各自环境中确认。详见[测试范围](docs/connections.md#what-was-tested)与[安全说明](SECURITY.md)。
+<p align="center">
+  <img src="docs/desk-answer-zh.png" width="300" alt="助手用圆圈指出示例工时表中超出计划的 8 小时">
+  <img src="docs/team-live-zh.png" width="354" alt="查看主控规划进度、接管并输入补充要求">
+</p>
+
+- **说出问题**。普通听写只生成可编辑文字。语音对话另行授权，限定一个成员、两分钟内最多三次调用。每个问题说完后停顿，再单独说“请回答”。可以开启本机朗读。
+- **看屏幕**。自己框选，先在本机预览和遮挡隐私。确认后向支持图片的成员发送这一帧。实时预览留在本机，语音对话只可在首问附上已核对的图片。
+- **指出位置**。点击预览图标记关注点。对未遮挡选区，可在本机重新核对画面，短暂圈出位置。单步导航依赖目标应用的 Windows 控件支持，逐次确认后可翻页、聚焦、展开或收起控件、选择页签。
+- **打断并接管**。点红色按钮或在应用内按 **Ctrl+.**，停止助手、请求取消当前团队调用并暂停队列。已提交的请求仍可能完成或计费。只想暂停后续分工时，使用 **接管并补充**。
+
+语音识别需要对应的 Windows 语音组件和麦克风权限，可能听错口令。请以屏幕上的状态为准。[语音对话和朗读](README.zh-CN.md#语音对话和朗读) · [指向屏幕与单步导航](README.zh-CN.md#指向屏幕与单步导航)
+
+## 按任务选择协作方式
+
+| 想完成的事 | 入口 |
+| --- | --- |
+| 让几位成员独立作答、互审，或按顺序接力 | [手动分工](README.zh-CN.md#怎样协作) |
+| 核对每一步的接收方、指令和转交材料 | [发送前检查](README.zh-CN.md#发送前先看指令) |
+| 对比同一份项目的修改，按预设条件验收，再决定是否写回 | [项目验收](README.zh-CN.md#项目验收) · [离线演练](README.zh-CN.md#文件协作演练) |
+| 变更需求，查看依赖，复用可保留的成果 | [需求版本](README.zh-CN.md#需求版本与局部重跑) · [项目变更](README.zh-CN.md#以当前项目为准变更需求) |
+| 让下一次任务记住已确认的要求 | [项目纠错规则](README.zh-CN.md#项目纠错规则) |
+| 核对请求模型、回报模型、重试、用量和等待情况 | [调用记录](README.zh-CN.md#核对调用和原生会话) |
+| 预览 Word、Excel、PowerPoint 中的文字，导出成果 | [文件内容](README.zh-CN.md#审阅文件内容) · [Word、HTML、Markdown 和纯文本](README.zh-CN.md#导出可编辑的文档和独立网页) |
+
+## 接入与隐私
+
+**连接目录提供 56 个选项**，包括不同地区的接口、协议变体和自定义连接。一次任务可选 1 至 6 位参与成员。CLI 和 ACP 使用本机已安装的客户端。API 需要可用的服务地址、模型 ID 和相应权限。可使用 [连接清单](docs/connections.md) 查找支持的方式，或导入 [团队模板](examples)。
+
+- **模型和推理**。在每位成员旁点「模型」调整本次选择。可用档位因协议、模型和账户而异。使用客户端默认时，实际型号和强度由客户端决定。接口没有回报的信息会保留为未知。
+- **工作目录和记录目录**。按 `Ctrl+,` 打开偏好设置，两者可分别修改。队列中的任务保留原目录。项目验收使用独立副本。本机客户端仍有自身的文件权限，工作目录不提供安全隔离。
+- **数据去向**。普通协作发送任务和所选文字。主控、复核、接力和汇总可能转交前序答复。项目验收发送明确选中的文件。桌面助手的图片需要另行确认。外部客户端和服务可能留存内容或产生费用。
+- **本机记录**。普通任务可选明文、当前 Windows 账户加密或临时会话。项目验收使用加密记录或临时会话。导出文件不继承记录加密。桌面助手对话不写入 TaskChoir 历史，带回协作台的文字按新任务处理。
+
+运行本机验收程序可能执行候选代码。请先核对程序、参数、权限和选中文件。详见 [安全与数据边界](SECURITY.md)。
+
+## 常用快捷键
+
+| 快捷键 | 操作 |
+| --- | --- |
+| `Ctrl+K` | 搜索功能和最近任务 |
+| `Ctrl+M` | 在协作台打开语音输入，在助手中切换听写 |
+| `Ctrl+Shift+Enter` | 从主控草稿直接核对交办范围 |
+| `Ctrl+Shift+S` | 在桌面助手中框选屏幕区域 |
+| `Ctrl+Alt+.` | 助手打开且全局快捷键注册成功时，从其他应用打断 |
+| `F1` | 查看主窗口快捷键 |
 
 ## 从源码运行
 
-在 Windows 安装 .NET 10 SDK，在项目根目录执行以下命令。
+在 Windows 上安装 [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0)，在仓库根目录运行下列命令。
 
 ```powershell
-dotnet run --project TaskChoir.Tests -c Release
 dotnet run --project TaskChoir -c Release
+dotnet run --project TaskChoir.Tests -c Release
 ```
 
-使用 PowerShell 7 运行 `pwsh -File tools/release.ps1` 可构建 Windows x64 发行包、执行解压自检并生成 SHA-256 校验文件。更多信息见[贡献指南](CONTRIBUTING.md)和[版本记录](CHANGELOG.md)。
+使用 PowerShell 7 运行 `pwsh -File tools/release.ps1 -CheckCollaboration` 可构建 Windows x64 自包含包、核对示例协作并验证解压后的程序。开发测试使用模拟成员，不需要真实 API 密钥。
 
-## 许可证
-
-TaskChoir 采用 [MIT 许可证](LICENSE)。发行包另附 .NET 运行库许可及第三方声明。本项目使用 AI 辅助开发，与所列服务商没有隶属关系。
+[贡献与测试](CONTRIBUTING.md) · [更新记录](CHANGELOG.md) · [报告问题](https://github.com/Qlty1225/TaskChoir/issues) · [MIT 许可证](LICENSE)

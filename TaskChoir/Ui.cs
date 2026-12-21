@@ -11,7 +11,7 @@ namespace TaskChoir;
 
 internal static class Ui
 {
-    internal const string Ink = "#20243B", Muted = "#697189", Soft = "#9299AF", Light = "#F4F5FA", BorderColor = "#E3E5EF", CanvasColor = "#F7F8FC", Violet = "#6451E4", Tint = "#F0EDFF", Mint = "#117C64", White = "#FFFFFF", Red = "#BA3954", Navy = "#1C1D33", Clear = "Transparent";
+    internal const string Ink = "#20243B", Muted = "#616981", Soft = "#737B94", Light = "#F4F5FA", BorderColor = "#E3E5EF", CanvasColor = "#F7F8FC", Violet = "#6451E4", Tint = "#F0EDFF", Mint = "#117C64", White = "#FFFFFF", Red = "#BA3954", Navy = "#1C1D33", Clear = "Transparent";
     private static readonly Dictionary<string, Brush> BrushesByColor = [];
     public static Brush Paint(string hex)
     {
@@ -146,9 +146,11 @@ internal static class Ui
         AutomationProperties.SetName(field, label);
         return field;
     }
-    public static Grid Hint(TextBox field, string hint, double x = 11, double y = 0)
+    public static Grid Hint(TextBox field, string hint, double x = 11, double y = 0) => Hint(field, hint, out _, x, y);
+    public static Grid Hint(TextBox field, string hint, out TextBlock placeholder, double x = 11, double y = 0)
     {
         var label = Txt(hint, field.FontSize, Soft, false, field.AcceptsReturn);
+        placeholder = label;
         label.IsHitTestVisible = false; label.Margin = new Thickness(x, y, x, 0);
         if (field.AcceptsReturn) label.VerticalAlignment = VerticalAlignment.Top;
         void Refresh() => label.Visibility = field.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;

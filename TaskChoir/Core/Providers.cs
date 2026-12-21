@@ -1,3 +1,4 @@
+using System.IO;
 using System.Text.RegularExpressions;
 using static TaskChoir.Words;
 
@@ -125,6 +126,18 @@ internal static class Providers
     ];
     private static readonly Dictionary<Adapter, Provider> ByKind = All.ToDictionary(p => p.Kind);
     public static Provider? Get(Adapter kind) => ByKind.GetValueOrDefault(kind);
+
+    // File names help choose an editor only. Opening a file never launches it
+    // and does not grant trust. Preserve the runner's strict CMD allowlist.
+    internal static Provider ForProgram(string path)
+    {
+        var selected = All.FirstOrDefault(p => p.Group == ProviderGroup.Clients && p.Address.Length > 0 &&
+            p.Address.Equals(Path.GetFileNameWithoutExtension(path), StringComparison.OrdinalIgnoreCase)) ?? ByKind[Adapter.Acp];
+        if (!ProcessAdapter.Allowed(new Agent { Kind = selected.Kind, Location = path }) || !File.Exists(path))
+            throw new InvalidOperationException(T("请选择可信的本机 EXE，或受支持客户端的同名 CMD 启动器。模型文件需先用本地服务加载。",
+                "Select a trusted local EXE or a supported client's matching CMD launcher. Load model files in a local service first."));
+        return selected;
+    }
     private static readonly Adapter[] Featured = [
         Adapter.Codex, Adapter.DeepSeekHarness, Adapter.OpenAiResponses, Adapter.Anthropic,
         Adapter.DeepSeek, Adapter.Qwen, Adapter.Gemini, Adapter.Grok, Adapter.Kimi, Adapter.Doubao,

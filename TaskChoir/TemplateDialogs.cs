@@ -13,8 +13,8 @@ internal sealed partial class Workbench
     private void ExportTemplate(Recipe item)
     {
         string json = TeamFile.FromRecipe(item).Encode();
-        var content = Col(Txt(T("文件只包含团队名、分工和协作方式。请确认指令中没有隐私信息。非参与成员担任的汇总角色需重新选择。",
-        "Only the team name, roles and workflow are exported. Check role text for sensitive data. External synthesizers must be reassigned."), 13, Muted, false, true),
+        var content = Col(Txt(T("导出名称、分工、协作方式、并发上限和角色位置。请检查指令中的隐私信息。连接、模型和授权留在本机。额外的汇总成员需重新选择。",
+        "Exports the name, roles, workflow, concurrency and role positions. Review private details. Connections, models and permissions stay local. Reassign external synthesizers."), 13, Muted, false, true),
             Space(12), Box(Readable(json, 13, 290), Light, 10, 10, Clear));
         Confirm(T("导出便携模板", "Export portable team"), content, T("选择保存位置", "Save as"), () =>
         {
@@ -34,12 +34,14 @@ internal sealed partial class Workbench
         InspectTemplate(TeamFile.Parse(File.ReadAllText(dialog.FileName, new UTF8Encoding(false, true))));
     });
 
-    private void InspectTemplate(TeamFile plan)
+    internal void InspectTemplate(TeamFile plan)
     {
         var choices = prefs.Agents.Where(x => x.Ready && !x.Local).ToArray();
         var assignments = new List<ComboBox>();
-        var panel = Col(Txt(plan.Name, 17, Ink, true, true), Space(6), Txt(Enum.Parse<Flow>(plan.Workflow).Caption() + "  ·  " +
-            T("请检查所有指令，并为每项分工指定本机成员。", "Review each instruction and assign your own agents."), 13, Muted, false, true));
+        string note = plan.Coordinator > 0
+            ? T("主控协作  ·  请选择主控和候选成员。分工偏好需要再次勾选才会分享。", "Coordinator  ·  Choose a planner and candidates. Sharing hints requires another opt-in.")
+            : Enum.Parse<Flow>(plan.Workflow).Caption() + "  ·  " + T("请检查所有指令，并为每项分工指定本机成员。", "Review each instruction and assign your own agents.");
+        var panel = Col(Txt(plan.Name, 17, Ink, true, true), Space(6), Txt(note, 13, Muted, false, true));
         bool enough = choices.Length >= plan.Roles.Length;
         if (!enough)
         {
@@ -51,18 +53,17 @@ internal sealed partial class Workbench
         {
             var pick = Pick(choices.Select(x => x.Label), i < choices.Length ? i : -1, _ => { }, T("分配成员", "Assign agent"));
             assignments.Add(pick); panel.Children.Add(Space(14));
-            string header = T("角色 ", "Role ") + (i + 1) + (plan.Synthesis == i + 1 ? T("  ·  兼任汇总", "  ·  also synthesizes") : "");
-            panel.Children.Add(Box(Col(Txt(header, 13, Violet, true), Space(5), Readable(plan.Roles[i].Length == 0 ? T("独立作答", "Independent answer") : plan.Roles[i], 13, 105), Space(10), pick), Light, 10, 11, Clear));
+            string header = T("角色 ", "Role ") + (i + 1) + (plan.Coordinator == i + 1 ? T("  ·  主控", "  ·  Coordinator") :
+                plan.Synthesis == i + 1 ? T("  ·  兼任汇总", "  ·  also synthesizes") : "");
+            var fallback = plan.Coordinator > 0 ? T("由主控分析任务并分工", "Plan and assign by goal") : T("独立作答", "Independent answer");
+            panel.Children.Add(Box(Col(Txt(header, 13, Violet, true), Space(5), Readable(plan.Roles[i].Length == 0 ? fallback : plan.Roles[i], 13, 105), Space(10), pick), Light, 10, 11, Clear));
         }
         void Apply() => Safe(() =>
         {
             if (!enough) { Go(View.Agents); return; }
             if (assignments.Any(x => x.SelectedIndex < 0)) throw new ArgumentException(T("请选择成员。", "Select an agent for each role."));
             var recipe = plan.Bind(assignments.Select(b => choices[b.SelectedIndex]).ToList());
-            CloseDialog();
-            if (sample) SampleMode(false);
-            draft.Seats = recipe.Seats; draft.Mode = recipe.Flow; draft.Limit = recipe.Limit; draft.Lead = recipe.Lead;
-            Go(View.Compose); Notify(T("已应用至草稿，未发送任务。", "Applied to draft. Nothing sent."));
+            UseTeam(recipe, null);
         });
         Modal(T("检查团队模板", "Review team template"), panel,
             Buttons(Btn(T("取消", "Cancel"), CancelDialog, style: "quiet"), Btn(enough ? T("用于草稿", "Apply to draft") : T("连接成员", "Set up agents"), Apply, style: "main")), 570);

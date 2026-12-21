@@ -79,6 +79,30 @@ internal static partial class Checks
     private static extern bool GetWindowRect(IntPtr handle, out Bounds rect);
     [DllImport("user32.dll")]
     private static extern bool GetClientRect(IntPtr handle, out Bounds rect);
+    [DllImport("user32.dll")]
+    private static extern int GetWindowRgn(IntPtr window, IntPtr region);
+    [DllImport("gdi32.dll")]
+    private static extern IntPtr CreateRectRgn(int left, int top, int right, int bottom);
+    [DllImport("gdi32.dll")]
+    private static extern bool PtInRegion(IntPtr region, int x, int y);
+    [DllImport("gdi32.dll")]
+    private static extern bool DeleteObject(IntPtr obj);
+
+    private static bool HasRoundedFrame(IntPtr handle)
+    {
+        var region = CreateRectRgn(0, 0, 0, 0);
+        if (region == IntPtr.Zero) return false;
+        try
+        {
+            if (GetWindowRgn(handle, region) == 0 || !GetWindowRect(handle, out var bounds)) return false;
+            int x = bounds.Right - bounds.Left - 1, y = bounds.Bottom - bounds.Top - 1;
+            return !PtInRegion(region, 0, 0) && !PtInRegion(region, x, 0) &&
+                !PtInRegion(region, x, y) && !PtInRegion(region, 0, y) &&
+                PtInRegion(region, x / 2, 0) && PtInRegion(region, x / 2, y) &&
+                PtInRegion(region, 0, y / 2) && PtInRegion(region, x, y / 2);
+        }
+        finally { DeleteObject(region); }
+    }
 
     private static void TestWindowFrame()
     {
@@ -97,6 +121,10 @@ internal static partial class Checks
             Check(GetWindowRect(handle, out var outer) && GetClientRect(handle, out var client) &&
                 outer.Bottom - outer.Top == client.Bottom && outer.Right - outer.Left == client.Right && client.Bottom > 0,
                 "client area fills the entire native window without an extra title bar");
+            Check(HasRoundedFrame(handle), "the native window rounds all four corners while keeping every edge intact");
+            win.Width -= 40;
+            win.Height -= 30;
+            Check(HasRoundedFrame(handle), "the rounded native frame follows resizing");
             workbench.Measure(new Size(1100, 740));
             workbench.Arrange(new Rect(0, 0, 1100, 740));
             workbench.UpdateLayout();

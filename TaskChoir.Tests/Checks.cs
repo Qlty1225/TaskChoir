@@ -18,6 +18,7 @@ namespace TaskChoir.Tests;
 internal static partial class Checks
 {
     private static readonly string sandbox = Path.Combine(Path.GetTempPath(), "taskchoir-tests-" + Guid.NewGuid().ToString("N"));
+    private static string ExampleFolder(string name) => Path.Combine(sandbox, "Projects", name);
     private static int passed;
     // Creating a WPF Application queues Startup even if no window is shown.
     // Suppress the production entry point and use only the test sandbox.
@@ -25,7 +26,48 @@ internal static partial class Checks
     static int Main(string[] args)
     {
         Console.OutputEncoding = new UTF8Encoding(false);
-        if (args.Length > 0) return FixtureEntry(args);
+        bool longWait = args is ["--check-long-wait"];
+        bool benchmark = args is ["--bench-history"] or ["--measure-history"];
+        bool capacity = args is ["--bench-cache"];
+        bool collaboration = args is ["--check-collaboration"];
+        bool versions = args is ["--check-versions"];
+        bool director = args is ["--check-director"];
+        bool project = args is ["--check-project"];
+        bool verifier = args is ["--check-verifier"];
+        bool projectVersions = args is ["--check-project-versions"];
+        bool memory = args is ["--check-memory"];
+        bool arena = args is ["--check-arena"];
+        bool teams = args is ["--check-teams"];
+        bool leader = args is ["--check-leader"];
+        bool exercise = args is ["--check-exercise"];
+        bool history = args is ["--check-history"];
+        bool models = args is ["--check-models"];
+        bool workspace = args is ["--check-workspace"];
+        bool members = args is ["--check-members"];
+        bool reader = args is ["--check-reader"];
+        bool organize = args is ["--check-organizer"];
+        bool preferences = args is ["--check-preferences"];
+        bool preview = args is ["--check-preview"];
+        bool recovery = args is ["--check-recovery"];
+        bool background = args is ["--check-background"];
+        bool held = args is ["--check-held"];
+        bool office = args is ["--check-office"];
+        bool report = args is ["--check-export"];
+        bool voice = args is ["--check-voice"];
+        bool screen = args is ["--check-screen"];
+        bool spoken = args is ["--check-conversation"];
+        bool guide = args is ["--check-navigation"];
+        bool quick = args is ["--check-direct"];
+        bool steer = args is ["--check-takeover"];
+        bool nativeGuide = args is ["--check-navigation-native"];
+        bool speechFiles = args is ["--check-speech-files"];
+        bool directory = args is ["--check-directory"];
+        bool folders = args is ["--check-folders"] or ["--check-folders", _];
+        int soakMinutes = 0;
+        if (args is ["--soak-minutes", var length] && (!int.TryParse(length, out soakMinutes) || soakMinutes is < 1 or > 1440)) return 2;
+        if (args.Length > 0 && !longWait && !benchmark && !capacity && !collaboration && !versions && !director &&
+            !project && !verifier && !projectVersions && !memory && !arena && !teams && !leader && !exercise && !history &&
+            !models && !workspace && !members && !reader && !organize && !preferences && !preview && !recovery && !background && !held && !office && !report && !voice && !screen && !spoken && !guide && !quick && !steer && !nativeGuide && !speechFiles && !directory && !folders && soakMinutes == 0) return FixtureEntry(args);
         var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
         app.Resources = new ResourceDictionary { Source = new Uri("pack://application:,,,/TaskChoir;component/Theme.xaml") };
         int exit = 1;
@@ -35,13 +77,346 @@ internal static partial class Checks
             try
             {
                 Directory.CreateDirectory(sandbox);
+                if (speechFiles)
+                {
+                    await TestSpeechFiles();
+                    Console.WriteLine($"PASS   {passed} Windows speech file checks");
+                    exit = 0;
+                    return;
+                }
+                if (nativeGuide)
+                {
+                    await TestNativeNavigation();
+                    Console.WriteLine($"PASS   {passed} isolated local UI automation checks");
+                    exit = 0;
+                    return;
+                }
+                if (steer)
+                {
+                    await TestAmendment();
+                    await TestQuickDirector();
+                    Console.WriteLine($"PASS   {passed} takeover checks");
+                    exit = 0;
+                    return;
+                }
+                if (quick)
+                {
+                    await TestQuickDirector();
+                    await TestDirectorViews();
+                    Console.WriteLine($"PASS   {passed} quick director checks");
+                    exit = 0;
+                    return;
+                }
+                if (guide)
+                {
+                    await TestDeskNavigation();
+                    await TestVoiceConversation();
+                    Console.WriteLine($"PASS   {passed} screen guide and navigation checks");
+                    exit = 0;
+                    return;
+                }
+                if (spoken)
+                {
+                    await TestVoiceConversation();
+                    await TestScreenViews();
+                    Console.WriteLine($"PASS   {passed} voice conversation checks");
+                    exit = 0;
+                    return;
+                }
+                if (screen)
+                {
+                    await TestScreenViews();
+                    Console.WriteLine($"PASS   {passed} screen assistance checks");
+                    exit = 0;
+                    return;
+                }
+                if (voice)
+                {
+                    await TestSpeechViews();
+                    await TestHoldingQueue();
+                    Console.WriteLine($"PASS   {passed} voice and queue interruption checks");
+                    exit = 0;
+                    return;
+                }
+                if (report)
+                {
+                    await TestFormattedReport();
+                    await TestReading();
+                    Console.WriteLine($"PASS   {passed} export and reading checks");
+                    exit = 0;
+                    return;
+                }
+                if (office)
+                {
+                    await TestOfficePreview();
+                    await TestWorkspace();
+                    Console.WriteLine($"PASS   {passed} office and brief checks");
+                    exit = 0;
+                    return;
+                }
+                if (held)
+                {
+                    await TestHoldingQueue();
+                    await TestBackgroundViews();
+                    Console.WriteLine($"PASS   {passed} queue hold and background checks");
+                    exit = 0;
+                    return;
+                }
+                if (background)
+                {
+                    await TestBackgroundViews();
+                    await TestQueueDesktop();
+                    Console.WriteLine($"PASS   {passed} background and queue checks");
+                    exit = 0;
+                    return;
+                }
+                if (recovery)
+                {
+                    await TestRecoveryViews();
+                    await TestWaitingViews();
+                    Console.WriteLine($"PASS   {passed} recovery and waiting checks");
+                    exit = 0;
+                    return;
+                }
+                if (preview)
+                {
+                    await TestTaskPreview();
+                    Console.WriteLine($"PASS   {passed} preflight checks");
+                    exit = 0;
+                    return;
+                }
+                if (preferences)
+                {
+                    await TestPreferences();
+                    await TestWorkingFolders();
+                    await TestWaitingViews();
+                    Console.WriteLine($"PASS   {passed} settings and folder checks");
+                    exit = 0;
+                    return;
+                }
+                if (organize)
+                {
+                    await TestOrganizer();
+                    Console.WriteLine($"PASS   {passed} organizer checks");
+                    exit = 0;
+                    return;
+                }
+                if (reader)
+                {
+                    await TestReading();
+                    Console.WriteLine($"PASS   {passed} reading and progress checks");
+                    exit = 0;
+                    return;
+                }
+                if (members)
+                {
+                    await TestMembers();
+                    Console.WriteLine($"PASS   {passed} member checks");
+                    exit = 0;
+                    return;
+                }
+                if (workspace)
+                {
+                    await TestWorkspace();
+                    Console.WriteLine($"PASS   {passed} workspace checks");
+                    exit = 0;
+                    return;
+                }
+                if (directory)
+                {
+                    await TestModelDirectory();
+                    await TestDirectoryLimit();
+                    Console.WriteLine($"PASS   {passed} directory checks");
+                    exit = 0;
+                    return;
+                }
+                if (models)
+                {
+                    await TestModelChoices();
+                    Console.WriteLine($"PASS   {passed} model checks");
+                    exit = 0;
+                    return;
+                }
+                if (folders)
+                {
+                    await TestWorkingFolders(args.Length == 2 ? args[1] : null);
+                    Console.WriteLine($"PASS   {passed} working folder checks");
+                    exit = 0;
+                    return;
+                }
+                if (history)
+                {
+                    await TestHistoryIndex();
+                    await TestHistoryOutcomes();
+                    Console.WriteLine($"PASS   {passed} history checks");
+                    exit = 0;
+                    return;
+                }
+                if (exercise)
+                {
+                    await TestFileExercise();
+                    Console.WriteLine($"PASS   {passed} offline file exercise checks");
+                    exit = 0;
+                    return;
+                }
+                if (leader)
+                {
+                    await TestProjectLeader();
+                    await TestLeaderViews();
+                    Console.WriteLine($"PASS   {passed} led project checks");
+                    exit = 0;
+                    return;
+                }
+                if (teams)
+                {
+                    await TestProjectSelection(emitReport: true);
+                    Console.WriteLine($"PASS   {passed} team checks");
+                    exit = 0;
+                    return;
+                }
+                if (arena)
+                {
+                    await TestArena();
+                    Console.WriteLine($"PASS   {passed} arena checks");
+                    exit = 0;
+                    return;
+                }
+                if (memory)
+                {
+                    await TestCorrectionRules();
+                    await TestRuleRecall();
+                    Console.WriteLine($"PASS   {passed} memory checks");
+                    exit = 0;
+                    return;
+                }
+                if (projectVersions)
+                {
+                    await TestProjectVersions();
+                    await TestProjectVersionViews();
+                    Console.WriteLine($"PASS   {passed} project version checks");
+                    exit = 0;
+                    return;
+                }
+                if (verifier)
+                {
+                    await TestVerifier();
+                    Console.WriteLine($"PASS   {passed} verifier checks");
+                    exit = 0;
+                    return;
+                }
+                if (project)
+                {
+                    await TestProjects();
+                    await TestProjectViews();
+                    Console.WriteLine($"PASS   {passed} project checks");
+                    exit = 0;
+                    return;
+                }
+                if (director)
+                {
+                    await TestDirector();
+                    await TestDirectorViews();
+                    Console.WriteLine($"PASS   {passed} coordinator checks");
+                    exit = 0;
+                    return;
+                }
+                if (versions)
+                {
+                    await TestRequirementVersions(emitReport: true);
+                    await TestVersionViews();
+                    Console.WriteLine($"PASS   {passed} version checks");
+                    exit = 0;
+                    return;
+                }
+                if (capacity)
+                {
+                    TestOrderCapacity(fullSize: true);
+                    exit = 0;
+                    return;
+                }
+                if (collaboration)
+                {
+                    await CheckCollaboration();
+                    exit = 0;
+                    return;
+                }
+                if (soakMinutes != 0)
+                {
+                    await SoakQueue(soakMinutes);
+                    exit = 0;
+                    return;
+                }
+                if (benchmark)
+                {
+                    if (args[0] == "--bench-history") await BenchmarkHistory();
+                    else await MeasureHistory();
+                    exit = 0;
+                    return;
+                }
+                if (longWait)
+                {
+                    await TestLongWait();
+                    exit = 0;
+                    return;
+                }
                 await TestEngine();
+                await TestCollaborationControls();
                 await TestAdapters();
                 await TestProviders();
                 await TestProcesses();
+                await TestCallRecords();
+                await TestWaiting();
+                await TestSessionQueue();
                 TestDevelopmentDemo();
                 TestWindowFrame();
                 await TestViews();
+                await TestWaitingViews();
+                await TestQueueDesktop();
+                await TestNativeRecovery();
+                await TestHistoryIndex();
+                await TestHistoryOutcomes();
+                TestOrderCapacity(fullSize: false);
+                await TestWorkingFolders();
+                await TestModelChoices();
+                await TestStorageRecovery();
+                await TestWorkspace();
+                await TestMembers();
+                await TestReading();
+                await TestOrganizer();
+                await TestPreferences();
+                await TestTaskPreview();
+                await TestRecoveryViews();
+                await TestBackgroundViews();
+                await TestHoldingQueue();
+                await TestOfficePreview();
+                await TestFormattedReport();
+                await TestSpeechViews();
+                await TestScreenViews();
+                await TestVoiceConversation();
+                await TestDeskNavigation();
+                await TestQuickDirector();
+                await TestAmendment();
+                await TestModelDirectory();
+                await TestAcceptance();
+                await TestLongAnswers();
+                await TestUserFeedback();
+                await TestProfiles();
+                await TestHistoryAdvice();
+                await TestCorrectionRules();
+                await TestRuleRecall();
+                await TestRequirementVersions();
+                await TestVersionViews();
+                await TestDirector();
+                await TestDirectorViews();
+                await TestProjects();
+                await TestProjectViews();
+                await TestArena();
+                await TestProjectSelection();
+                await TestFileExercise();
+                await TestProjectLeader();
+                await TestLeaderViews();
+                await TestProjectVersions();
+                await TestProjectVersionViews();
                 Console.WriteLine($"PASS   {passed} checks");
                 exit = 0;
             }

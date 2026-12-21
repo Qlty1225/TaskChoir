@@ -1,7 +1,7 @@
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
-using System.Windows.Threading;
+using Microsoft.Win32;
 using static TaskChoir.Ui;
 using static TaskChoir.Words;
 
@@ -9,6 +9,36 @@ namespace TaskChoir;
 
 internal sealed partial class Workbench
 {
+    internal Func<string?>? SelectProgram { private get; init; }
+
+    private Button AddProgram()
+    {
+        var button = Btn(T("浏览本机程序", "Browse local app"), () => Safe(BrowseProgram), "\uE8B7", "soft");
+        button.Name = "AddLocalApp";
+        button.ToolTip = T("选择已安装的编程工具或其他支持 ACP 的 EXE。选中文件不会运行程序。",
+            "Choose a coding tool or another ACP executable. Selecting a file does not run it.");
+        return button;
+    }
+
+    private void BrowseProgram()
+    {
+        if (queue.Busy) { Notify(T("请在队列清空后编辑连接。", "Edit connections after the queue is clear.")); return; }
+        string? path;
+        if (SelectProgram != null) path = SelectProgram();
+        else
+        {
+            string accepted = string.Join(';', Providers.All.Where(p => p.HasLauncher).Select(p => p.Address + ".cmd"));
+            var dialog = new OpenFileDialog
+            {
+                Title = T("选择已安装的编程客户端或其他 ACP 程序", "Select a coding client or another ACP executable"),
+                Filter = T("本机客户端", "Local clients") + "|*.exe;" + accepted + "|EXE|*.exe"
+            };
+            path = dialog.ShowDialog(Window.GetWindow(this)) == true ? dialog.FileName : null;
+        }
+        if (path == null) return;
+        EditAgent(null, Providers.ForProgram(path).Kind, path);
+    }
+
     private void ChooseProvider()
     {
         var search = Input("", T("搜索接入方式", "Search connections"), 120);
@@ -17,10 +47,14 @@ internal sealed partial class Workbench
         var grid = Col();
         var count = Txt("", 12, Muted);
         var viewport = Scroll(grid);
-        viewport.Height = 368;
         ProviderGroup? filter = null;
         var menu = Pick(categories.Select(Providers.GroupName).Prepend(T("全部类型", "All types")), 0,
-            i => { filter = i == 0 ? null : categories[i - 1]; Refresh(); }, T("接入分类", "Connection category"));
+            _ => { }, T("接入分类", "Connection category"));
+        menu.SelectionChanged += (_, _) =>
+        {
+            filter = menu.SelectedIndex <= 0 ? null : categories[menu.SelectedIndex - 1];
+            Refresh();
+        };
         menu.Width = 146;
         AutomationProperties.SetAutomationId(menu, "ProviderGroup");
         var fields = Col(Spread(Hint(search, T("搜索名称或服务商，如 Claude、千问、Llama", "Find Claude, Qwen, Llama or another provider")), Row(X(12), menu)),
@@ -57,13 +91,25 @@ internal sealed partial class Workbench
                 grid.Children.Add(Space(9));
             }
             if (matches.Count == 0)
-                grid.Children.Add(Box(Txt(T("未找到匹配项。可清空搜索，或选择「自定义接口」。",
-                    "No matches. Clear the search or choose Custom APIs."), 13, Muted, false, true)));
+            {
+                void Group(ProviderGroup category)
+                {
+                    search.Clear();
+                    menu.SelectedIndex = Array.IndexOf(categories, category) + 1;
+                }
+                grid.Children.Add(Box(Col(Txt(T("没有找到该名称", "No matching name"), 14, Ink, true), Space(8),
+                    Txt(T("装好的程序可点下方「浏览本机程序」。其他 EXE 需支持 ACP。模型文件请先用本地模型服务加载。",
+                        "Use Browse local app below for installed clients. Other executables need ACP. Load model files in a local service first."), 13, Muted, false, true),
+                    Space(12), Row(Btn(T("其他 ACP 客户端", "Other ACP server"), () => EditAgent(null, Adapter.Acp), style: "link", small: true),
+                        Btn(T("本地模型服务", "Local servers"), () => Group(ProviderGroup.Local), style: "link", small: true),
+                        Btn(T("自定义接口", "Custom APIs"), () => Group(ProviderGroup.Custom), style: "link", small: true)))));
+            }
             viewport.ScrollToTop();
         }
         search.TextChanged += (_, _) => Refresh();
         Refresh();
-        Modal(T("选择接入方式", "Choose a connection"), fields, Buttons(Btn(T("取消", "Cancel"), CancelDialog, style: "quiet")), 730);
-        Dispatcher.BeginInvoke(DispatcherPriority.Input, new Action(() => { if (search.IsVisible) search.Focus(); }));
+        var local = Spread(Row(AddProgram(), X(10)), Txt(T("已安装的 CLI 或支持 ACP 的 EXE", "Installed CLI tools or ACP executables"), 12, Muted, false, true), true);
+        Modal(T("选择接入方式", "Choose a connection"), fields, Spread(local, Buttons(Btn(T("取消", "Cancel"), CancelDialog, style: "quiet"))), 730,
+            focus: search, fit: () => viewport.Height = Math.Clamp(ActualHeight - 336, 154, 390));
     }
 }

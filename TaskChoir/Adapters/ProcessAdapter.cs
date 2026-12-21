@@ -17,9 +17,13 @@ internal static class ProcessAdapter
             && a.Location.IndexOfAny(['"', '%', '!', '&', '|', '<', '>', '^', '\r', '\n']) == -1;
     }
 
-    internal static ProcessStartInfo LaunchInfo(Request request)
+    internal static ProcessStartInfo LaunchInfo(Request request, string? image = null)
     {
         var a = request.Agent;
+        if (request.Frame != null && (!ScreenFrame.Supported(a) || request.Trace?.Data.KeepNative == true) ||
+            (image != null) != (a.Kind == Adapter.Codex && request.Frame != null))
+            throw ScreenFrame.Unsupported();
+        ModelOptions.Check(a);
         if (!Allowed(a)) throw new InvalidOperationException(T("请指定本机可执行文件。", "Choose a local executable."));
         var encoding = new UTF8Encoding(false);
         ProcessStartInfo info = new(a.Location)
@@ -35,18 +39,25 @@ internal static class ProcessAdapter
             StandardErrorEncoding = encoding
         };
         void Add(params string[] args) { foreach (string arg in args) info.ArgumentList.Add(arg); }
+        bool persist = request.Trace?.Data.KeepNative == true;
         // Only a recognized launcher with catalog-owned arguments may use cmd.
         // Models, tasks and user-specified arguments never enter the shell.
         switch (a.Kind)
         {
             case Adapter.Codex:
-                Add("exec", "--ephemeral", "--skip-git-repo-check", "--sandbox", "read-only", "--json", "--color", "never");
+                Add("exec");
+                if (!persist) Add("--ephemeral");
+                if (image != null) Add("--image", image);
+                Add("--skip-git-repo-check", "--sandbox", "read-only", "--json", "--color", "never");
                 if (a.Model.Length > 0) Add("--model", a.Model);
+                if (a.Effort.Length > 0) Add("-c", $"model_reasoning_effort=\"{a.Effort}\"");
                 Add("-");
                 break;
             case Adapter.Claude:
-                Add("-p", "--output-format", "json", "--tools", "", "--no-session-persistence");
+                Add("-p", "--output-format", "json", "--tools", "");
+                if (!persist) Add("--no-session-persistence");
                 if (a.Model.Length > 0) Add("--model", a.Model);
+                if (a.Effort.Length > 0) Add("--effort", a.Effort);
                 break;
             case Adapter.Acp:
                 foreach (var flag in a.Arguments.Replace("\r", "").Split('\n', StringSplitOptions.RemoveEmptyEntries)) Add(flag);
@@ -76,19 +87,45 @@ internal static class ProcessAdapter
         return info;
     }
 
+    // Codex CLI expects a real file. The OS deletes it when the last handle
+    // closes, including process termination. Never put it in the working folder.
+    internal static FileStream OpenImage(ScreenFrame frame)
+    {
+        string temp = Path.GetFullPath(Path.GetTempPath());
+        if (temp.StartsWith(@"\\") || temp.Contains(',') || new DriveInfo(temp).DriveType == DriveType.Network)
+            throw new InvalidOperationException(T("Codex 图片需要本地临时目录，路径不能含逗号。",
+                "Codex needs a local temporary directory without commas for images."));
+        var data = frame.Encode();
+        var file = new FileStream(Path.Combine(temp, $"TaskChoir-{Guid.NewGuid():N}.png"),
+            FileMode.CreateNew, FileAccess.Write, FileShare.Read | FileShare.Delete, 65536, FileOptions.DeleteOnClose);
+        try { file.Write(data); file.Flush(); return file; }
+        catch { file.Dispose(); throw; }
+    }
+
     public static async Task<Output> Run(Request request, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        using Process process = new() { StartInfo = LaunchInfo(request) };
+        using var image = request.Agent.Kind == Adapter.Codex && request.Frame != null ? OpenImage(request.Frame) : null;
+        using Process process = new() { StartInfo = LaunchInfo(request, image?.Name) };
+        token.ThrowIfCancellationRequested();
         if (!process.Start()) throw new InvalidOperationException(T("无法启动成员。", "Could not start member."));
-        static void Stop(Process p)
+        var trace = request.Trace;
+        if (trace != null)
         {
-            try { if (!p.HasExited) p.Kill(entireProcessTree: true); }
-            catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException or NotSupportedException) { }
+            trace.Data = trace.Data with { ProcessId = process.Id, ProcessStarted = DateTimeOffset.UtcNow };
+            trace.Progress(CallSignal.Process);
+            try
+            {
+                string? version = CallTrace.Value(FileVersionInfo.GetVersionInfo(request.Agent.Location).FileVersion);
+                if (version is not (null or "0.0.0.0"))
+                    trace.Data = trace.Data with { ClientVersion = version, ClientVersionField = "FileVersion" };
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception) { }
         }
         using var registration = token.Register(() => Stop(process));
         // Drain diagnostics privately. They may contain secrets, tool traces, or login links.
         _ = process.StandardError.BaseStream.CopyToAsync(Stream.Null, token).ContinueWith(t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
+        Output? decoded = null;
         try
         {
             if (request.Agent.IsAcp)
@@ -99,42 +136,117 @@ internal static class ProcessAdapter
                 token.ThrowIfCancellationRequested();
                 return output;
             }
-            var read = ReadOutput(process.StandardOutput, token);
+            var read = ReadOutput(process.StandardOutput, token, trace);
             await process.StandardInput.WriteLineAsync(request.Prompt.AsMemory(), token);
             process.StandardInput.Close();
+            trace?.Update(f => f with { Submitted = DateTimeOffset.UtcNow });
+            trace?.Progress(CallSignal.Submitted);
             string response = await read;
             await process.WaitForExitAsync(token);
             token.ThrowIfCancellationRequested();
             if (process.ExitCode != 0) throw new InvalidOperationException(T("客户端未正常退出，请检查登录、配置和目录权限。", "CLI failed. Check login, settings and folder access.") + $" ({process.ExitCode})");
-            return ParseCli(request.Agent.Kind, response);
+            decoded = ParseCli(request.Agent.Kind, response, trace);
+            return decoded;
         }
         catch (Exception) when (token.IsCancellationRequested) { throw new OperationCanceledException(token); }
-        finally { Stop(process); }
+        finally
+        {
+            if (trace != null && process.HasExited) trace.Data = trace.Data with { ExitCode = process.ExitCode };
+            Stop(process);
+            if (trace is { Data.KeepNative: true, Data.Adapter: Adapter.Codex }) CodexRecord.Observe(trace, decoded?.Text);
+        }
     }
 
-    private static async Task<string> ReadOutput(TextReader reader, CancellationToken token)
+    private static async Task<string> ReadOutput(TextReader reader, CancellationToken token, CallTrace? trace)
     {
+        var codex = trace?.Data.Adapter == Adapter.Codex ? trace : null;
         StringBuilder data = new();
         var buffer = new char[8192];
-        int n;
+        int n, nextLine = 0;
         while ((n = await reader.ReadAsync(buffer, token)) > 0)
         {
             if (data.Length + n > 12_000_000) throw new InvalidDataException(T("客户端输出过多。", "CLI output limit exceeded."));
             data.Append(buffer, 0, n);
+            if (codex == null) trace?.Progress(CallSignal.Receiving);
+            if (codex != null)
+            {
+                for (int i = data.Length - n; i < data.Length; i++)
+                {
+                    if (buffer[i - (data.Length - n)] != '\n') continue;
+                    var line = data.ToString(nextLine, i - nextLine);
+                    nextLine = i + 1;
+                    if (string.IsNullOrWhiteSpace(line)) continue;
+                    try
+                    {
+                        using var frame = JsonDocument.Parse(line);
+                        var node = frame.RootElement;
+                        CodexThread(node, codex);
+                        switch (node.Text("type"))
+                        {
+                            case "item.completed" when node.TryGetProperty("item", out var item) &&
+                                item.Text("type") == "agent_message" && item.Text("text") is { Length: > 0 } msg:
+                                codex.TextReceived();
+                                codex.Progress(CallSignal.Text, msg, separate: true);
+                                break;
+                            case "item.started" or "item.updated" or "item.completed" or "turn.started":
+                                // Count activity without retaining commands, tool output or reasoning.
+                                codex.Progress(CallSignal.ClientActivity);
+                                break;
+                            case "turn.completed" or "turn.failed":
+                                codex.Update(f => f with { ResponseAt = DateTimeOffset.UtcNow });
+                                codex.Progress(CallSignal.Result);
+                                break;
+                        }
+                    }
+                    catch (JsonException) { }
+                }
+            }
         }
         return data.ToString();
     }
 
-    internal static Output ParseCli(Adapter kind, string raw)
+    private static void CodexThread(JsonElement node, CallTrace? trace)
+    {
+        if (trace == null || node.Text("type") != "thread.started" || trace.Data.SessionId != null) return;
+        if (CallTrace.Value(node.Text("thread_id")) is { } id)
+        {
+            trace.Update(f => f with { SessionId = id, SessionOpened = DateTimeOffset.UtcNow });
+            trace.Progress(CallSignal.Session);
+        }
+    }
+
+    internal static Output ParseCli(Adapter kind, string raw, CallTrace? trace = null)
     {
         if (kind == Adapter.Claude)
         {
             using var doc = JsonDocument.Parse(raw);
             var root = doc.RootElement;
+            if (trace != null)
+            {
+                var id = CallTrace.Value(root.Text("session_id"));
+                trace.Data = trace.Data with
+                {
+                    ResponseAt = DateTimeOffset.UtcNow, SessionId = id,
+                    SessionOpened = id == null ? null : DateTimeOffset.UtcNow,
+                    ResponseId = CallTrace.Value(root.Text("uuid"))
+                };
+                trace.Report(root.Text("model"), ModelEvidence.ClientResult, "result.model");
+                trace.ReportCost(root);
+                trace.Version(root, "result.");
+                if (trace.Data.ReportedModel == null && root.TryGetProperty("modelUsage", out var models) && models.ValueKind == JsonValueKind.Object)
+                {
+                    var reported = models.EnumerateObject().Where(m => m.Value.ValueKind == JsonValueKind.Object)
+                        .Select(m => CallTrace.Value(m.Name)).OfType<string>().Distinct().Take(8).ToArray();
+                    if (reported.Length > 0) trace.Report(string.Join(" + ", reported), ModelEvidence.ClientUsage, "modelUsage");
+                }
+            }
             if (root.TryGetProperty("is_error", out var flag) && flag.ValueKind == JsonValueKind.True || root.Text("subtype") is not ("" or "success"))
                 throw new InvalidDataException(T("Claude 没有完成任务。", "Claude did not finish."));
             root.TryGetProperty("usage", out var use);
-            return new Output(root.Text("result"), root.Text("model"), use.CountOf("input_tokens"), use.CountOf("output_tokens"));
+            trace?.Usage(use);
+            if (root.Text("result").Length > 0) trace?.TextReceived();
+            trace?.Progress(CallSignal.Result);
+            return new Output(root.Text("result"), trace?.Data.ReportedModel ?? root.Text("model"), use.CountOf("input_tokens"), use.CountOf("output_tokens"));
         }
         string answer = "", model = "";
         int input = 0, output = 0;
@@ -143,7 +255,12 @@ internal static class ProcessAdapter
         {
             using var doc = JsonDocument.Parse(line);
             var node = doc.RootElement;
-            if (node.Text("model") is { Length: > 0 } name) model = name;
+            CodexThread(node, trace);
+            if (node.Text("type") is "thread.started" or "turn.started" or "turn.completed" && node.Text("model") is { Length: > 0 } name)
+            {
+                model = name;
+                trace?.Report(name, ModelEvidence.ClientResult, node.Text("type") + ".model");
+            }
             switch (node.Text("type"))
             {
                 case "turn.failed":
@@ -154,19 +271,65 @@ internal static class ProcessAdapter
                     break;
                 case "turn.completed":
                     completed = true;
-                    if (node.TryGetProperty("usage", out var usage)) { input = usage.CountOf("input_tokens"); output = usage.CountOf("output_tokens"); }
+                    trace?.Version(node, "turn.completed.");
+                    if (trace != null)
+                        trace.Data = trace.Data with { ResponseAt = trace.Data.ResponseAt ?? DateTimeOffset.UtcNow, TurnId = CallTrace.Value(node.Text("turn_id")) };
+                    if (node.TryGetProperty("usage", out var usage))
+                    {
+                        trace?.Usage(usage);
+                        input = usage.CountOf("input_tokens"); output = usage.CountOf("output_tokens");
+                    }
                     break;
             }
         }
         if (!completed || string.IsNullOrWhiteSpace(answer))
             throw new InvalidDataException(T("缺少完整的 Codex 答复。", "Missing completed Codex answer."));
+        trace?.TextReceived();
         return new Output(answer, model, input, output);
+    }
+
+    internal static void Stop(Process p)
+    {
+        try { if (!p.HasExited) p.Kill(entireProcessTree: true); }
+        catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException or NotSupportedException) { }
+    }
+
+    private static bool AcpImage(JsonElement result)
+    {
+        return result.ValueKind == JsonValueKind.Object &&
+            result.TryGetProperty("agentCapabilities", out var caps) && caps.ValueKind == JsonValueKind.Object &&
+            caps.TryGetProperty("promptCapabilities", out var prompt) && prompt.ValueKind == JsonValueKind.Object &&
+            prompt.TryGetProperty("image", out var value) && value.ValueKind == JsonValueKind.True;
     }
 
     internal static async Task<Output> SpeakAcp(TextReader reader, TextWriter writer, Request request, CancellationToken token)
     {
+        ModelOptions.Check(request.Agent);
         int expected = 1, total = 0;
-        string session = "", model = request.Agent.Model;
+        string session = "", requested = request.Agent.Model, reported = "", switchedBy = "";
+        string wanted = request.Agent.Effort, setting = "";
+        AcpOption? level = null;
+        var trace = request.Trace;
+        void Configuration(JsonElement value)
+        {
+            if (value.ValueKind == JsonValueKind.Object && value.TryGetProperty("configOptions", out var options))
+            {
+                level = AcpOption.Read(options, "thought_level");
+                if (trace != null) trace.Data = trace.Data with
+                {
+                    SessionEffort = ModelOptions.Known(level?.Current) ? level!.Current : null
+                };
+            }
+            var (id, current) = AcpOption.Model(value);
+            if (CallTrace.Value(current) is not { } safe)
+            {
+                if (expected != 4 && current.Length > 0 && requested.Length > 0 && requested != current)
+                    throw new InvalidDataException(T("无法核对客户端的模型选择，未发送任务。", "Cannot verify the model choice. No brief sent."));
+                return;
+            }
+            reported = safe;
+            trace?.Report(safe, ModelEvidence.Session, id.Length > 0 ? "configOptions.currentValue" : "models.currentModelId");
+        }
         StringBuilder text = new();
         async Task Send(object value)
         {
@@ -178,7 +341,32 @@ internal static class ProcessAdapter
             expected = id;
             return Send(new { jsonrpc = "2.0", id, method, @params = args });
         }
-        Task Prompt() => Call(4, "session/prompt", new { sessionId = session, prompt = new[] { new { type = "text", text = request.Prompt } } });
+        async Task Prompt()
+        {
+            if (requested.Length > 0 && reported.Length > 0 && requested != reported)
+                throw new InvalidDataException(T("客户端选中的模型与指定值不同，未发送任务。", "The client selected another model. The brief was not sent."));
+            if (wanted.Length > 0)
+            {
+                if (level == null || !level.Values.Any(v => v.Value == wanted) ||
+                    expected == 5 && (level.Id != setting || level.Current != wanted))
+                    throw new InvalidDataException(T($"ACP 未提供或未确认推理强度 {wanted}，未发送任务。请换档或选择跟随默认。",
+                        $"ACP did not offer or confirm {wanted} effort. No brief sent. Choose another level or use the default."));
+                if (level.Current != wanted)
+                {
+                    setting = level.Id;
+                    level = null; // Acknowledge with fresh options from this session only.
+                    await Call(5, "session/set_config_option", new { sessionId = session, configId = setting, value = wanted });
+                    return;
+                }
+            }
+            object brief = new { type = "text", text = request.Prompt };
+            object[] prompt = request.Frame is { } frame ?
+                [brief, new { type = "image", mimeType = "image/png", data = Convert.ToBase64String(frame.Encode()) }] : [brief];
+            token.ThrowIfCancellationRequested();
+            await Call(4, "session/prompt", new { sessionId = session, prompt });
+            if (trace != null) trace.Data = trace.Data with { Submitted = DateTimeOffset.UtcNow };
+            trace?.Progress(CallSignal.Submitted);
+        }
         await Call(1, "initialize", new { protocolVersion = 1, clientCapabilities = new { }, clientInfo = new { name = "TaskChoir", version = App.ProductVersion } });
         while (await reader.ReadLineAsync(token) is { } line)
         {
@@ -195,12 +383,24 @@ internal static class ProcessAdapter
                         await Send(new { jsonrpc = "2.0", id, result = new { outcome = new { outcome = "cancelled" } } });
                     else await Send(new { jsonrpc = "2.0", id, error = new { code = -32601, message = "Unsupported client method" } });
                 }
-                else if (method == "session/update" && expected == 4 && msg.TryGetProperty("params", out var data) &&
-                    data.Text("sessionId") == session && data.TryGetProperty("update", out var update) &&
-                    update.Text("sessionUpdate") == "agent_message_chunk" && update.TryGetProperty("content", out var c) && c.Text("type") == "text")
+                else if (method == "session/update" && expected is 3 or 4 or 5 && msg.TryGetProperty("params", out var data) &&
+                    data.Text("sessionId") == session && data.TryGetProperty("update", out var update))
                 {
-                    text.Append(c.Text("text"));
-                    if (text.Length > 60000) throw new InvalidDataException(T("答复过长。", "Answer too long."));
+                    if (update.Text("sessionUpdate") == "config_option_update") Configuration(update);
+                    if (expected == 4 && update.Text("sessionUpdate") is "tool_call" or "tool_call_update" or "plan" or "agent_thought_chunk")
+                        trace?.Progress(CallSignal.ClientActivity);
+                    if (expected == 4 && update.Text("sessionUpdate") == "agent_message_chunk" &&
+                        update.TryGetProperty("content", out var c) && c.Text("type") == "text")
+                    {
+                        var chunk = c.Text("text");
+                        text.Append(chunk);
+                        TextLimits.CheckAnswer(text.Length);
+                        if (chunk.Length > 0)
+                        {
+                            trace?.TextReceived();
+                            trace?.Progress(CallSignal.Text, chunk);
+                        }
+                    }
                 }
                 continue;
             }
@@ -211,20 +411,57 @@ internal static class ProcessAdapter
             {
                 case 1:
                     if (result.CountOf("protocolVersion") != 1) throw new InvalidDataException(T("不支持此 ACP 版本。", "Unsupported ACP version."));
+                    if (request.Frame != null && !AcpImage(result)) throw ScreenFrame.Unsupported();
+                    if (trace != null)
+                    {
+                        result.TryGetProperty("agentInfo", out var info);
+                        string? version = CallTrace.Value(info.Text("version"));
+                        trace.Data = trace.Data with
+                        {
+                            AcpVersion = 1, Client = CallTrace.Value(info.Text("name")),
+                            ClientVersion = version ?? trace.Data.ClientVersion,
+                            ClientVersionField = version == null ? trace.Data.ClientVersionField : "agentInfo.version"
+                        };
+                    }
                     await Call(2, "session/new", new { cwd = request.Folder, mcpServers = Array.Empty<object>() });
                     break;
                 case 2:
                     session = result.Text("sessionId");
                     if (session.Length == 0) throw new InvalidDataException(T("未创建 ACP 会话。", "No ACP session was created."));
-                    string current = result.TryGetProperty("models", out var spec) ? spec.Text("currentModelId") : "";
-                    if (model.Length > 0 && model != current) await Call(3, "session/set_model", new { sessionId = session, modelId = model });
-                    else { model = current; await Prompt(); }
+                    if (trace != null) trace.Data = trace.Data with { SessionId = CallTrace.Value(session), SessionOpened = DateTimeOffset.UtcNow };
+                    trace?.Progress(CallSignal.Session);
+                    var (configId, current) = AcpOption.Model(result);
+                    if (requested.Length > 0 && requested != current)
+                    {
+                        switchedBy = configId.Length > 0 ? "session/set_config_option" : "session/set_model";
+                        if (configId.Length > 0)
+                            await Call(3, switchedBy, new { sessionId = session, configId, value = requested });
+                        else await Call(3, switchedBy, new { sessionId = session, modelId = requested });
+                    }
+                    else { Configuration(result); await Prompt(); }
                     break;
-                case 3: await Prompt(); break;
+                case 3:
+                    Configuration(result);
+                    if (trace != null && reported.Length == 0)
+                        trace.Data = trace.Data with { ModelSource = ModelEvidence.Selection, ModelField = switchedBy };
+                    await Prompt();
+                    break;
+                case 5:
+                    Configuration(result);
+                    await Prompt();
+                    break;
                 case 4:
+                    if (trace != null)
+                    {
+                        trace.Data = trace.Data with { ResponseAt = DateTimeOffset.UtcNow };
+                        trace.Progress(CallSignal.Result);
+                        if (result.TryGetProperty("usage", out var use)) trace.Usage(use);
+                        trace.Report(result.Text("model"), ModelEvidence.ClientResult, "session/prompt.model");
+                        trace.Version(result, "session/prompt.");
+                    }
                     if (result.Text("stopReason") != "end_turn" || text.Length == 0)
                         throw new InvalidDataException(T("ACP 没有返回完整答复。", "ACP did not return a complete answer."));
-                    return new Output(text.ToString(), model);
+                    return new Output(text.ToString(), trace?.Data.ReportedModel ?? reported, trace?.Data.InputTokens ?? 0, trace?.Data.OutputTokens ?? 0);
             }
         }
         throw new InvalidDataException(T("ACP 连接提前结束。", "ACP connection closed early."));

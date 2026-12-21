@@ -11,10 +11,12 @@ namespace TaskChoir;
 public partial class App : Application
 {
     internal static string ProductVersion { get; } = typeof(App).Assembly.GetName().Version!.ToString(3);
+    internal const double FrameRadius = 12;
 
     private Mutex? instance;
     private EventWaitHandle? activate;
     private RegisteredWaitHandle? waiter;
+    private DesktopTray? tray;
     protected override async void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
@@ -34,13 +36,16 @@ public partial class App : Application
             var store = new Store(Store.DefaultRoot);
             var prefs = store.ReadSettings();
             Zh = prefs.Chinese;
-            var shell = new Workbench(store, prefs);
+            var sessions = new SessionQueue(store, new AgentRunner());
+            var catalog = await Task.Run(() => new HistoryCatalog(store));
+            var shell = new Workbench(store, prefs, sessions, catalog);
             var win = CreateDesktopWindow(shell);
             MainWindow = win;
+            tray = new DesktopTray(win, shell, sessions);
+            shell.HideInTray = tray.HideWindow;
             waiter = ThreadPool.RegisterWaitForSingleObject(activate, (_, _) => Dispatcher.BeginInvoke(() =>
             {
-                if (win.WindowState == WindowState.Minimized) win.WindowState = WindowState.Normal;
-                win.Activate();
+                tray?.Restore();
             }), null, Timeout.Infinite, false);
             win.Show();
         }
@@ -75,12 +80,13 @@ public partial class App : Application
         {
             CaptionHeight = 50,
             ResizeBorderThickness = new Thickness(6),
-            CornerRadius = new CornerRadius(0),
+            CornerRadius = new CornerRadius(FrameRadius),
             GlassFrameThickness = new Thickness(0),
             UseAeroCaptionButtons = false
         });
         win.StateChanged += (_, _) => shell.UpdateCaption(win.WindowState);
         win.Closing += (_, a) => shell.OnClosing(win, a);
+        win.Closed += (_, _) => shell.CloseDesk();
         win.PreviewKeyDown += (_, k) => shell.Shortcut(k);
         shell.UpdateCaption(win.WindowState);
         return win;
@@ -98,9 +104,21 @@ public partial class App : Application
             var run = Conductor.Create(Offline.Sample, store.Workspace, Flow.Parallel, 3,
                 prefs.Agents.Select(a => new Seat(a.Id)).ToList(), "", prefs.Agents, false);
             await new Conductor(new AgentRunner(), TimeSpan.FromSeconds(10)).Execute(run, prefs.Agents);
+            run.Acceptance = PageTrial.Run(new PageContract(PaginationDemo.PageSize(run.Text)), 1).Seal();
+            var demo = new FileExercise(100, FileExercise.Fault.DroppedPage);
+            var failed = await demo.Run(false, default);
+            var corrected = await demo.Run(true, default);
+            if (failed.Done || failed.Parts[^1].Proof?.Score != 5 || !corrected.Done ||
+                corrected.Parts[^1].Proof?.Score != 7 || corrected.Parts.Count != 5 ||
+                Directory.Exists(failed.Folder) || Directory.Exists(corrected.Folder)) return false;
             store.Write(run);
-            var control = new Workbench(store, prefs);
+            var sessions = new SessionQueue(store, new AgentRunner());
+            var cold = new HistoryCatalog(store);
+            var catalog = new HistoryCatalog(store);
+            var control = new Workbench(store, prefs, sessions, catalog);
             var host = CreateDesktopWindow(control);
+            using var tray = new DesktopTray(host, control, sessions);
+            tray.Prepare();
             host.ShowInTaskbar = false;
             host.ShowActivated = false;
             host.WindowState = WindowState.Normal;
@@ -109,7 +127,10 @@ public partial class App : Application
             control.Measure(area); control.Arrange(new Rect(area)); control.UpdateLayout();
             var frame = new System.Windows.Media.Imaging.RenderTargetBitmap(1220, 780, 96, 96, System.Windows.Media.PixelFormats.Pbgra32);
             frame.Render(control);
-            bool ok = store.Load().Single().Done && run.Parts.Count == 3 &&
+            bool ok = cold.UsingIndex && cold.RecordsRead == 1 && catalog.UsingIndex &&
+                catalog.Page(0, 25).Single().Id == run.Id && catalog.RecordsRead == 0 &&
+                catalog.AllCalls(0, 25).Stats.Count == 0 &&
+                PageTrial.Read(catalog.Open(run.Id)) is { Passed: true, Reworks: 1 } && run.Parts.Count == 3 &&
                 run.Parts[2].Answer.Contains("4/4") && !host.IsVisible && WindowChrome.GetWindowChrome(host) != null &&
                 control.ActualWidth > 1000 && Ui.Logo(32).Source != null;
             host.Close();
@@ -119,6 +140,7 @@ public partial class App : Application
     }
     protected override void OnExit(ExitEventArgs e)
     {
+        tray?.Dispose();
         waiter?.Unregister(null);
         activate?.Dispose();
         instance?.Dispose();
