@@ -115,6 +115,7 @@ internal static partial class Checks
         members[2].Model = "delivery-alpha";
         await ui.Press("取消");
         await TestDeskDelegation(settings);
+        await TestAutomaticDispatch();
     }
 
     private static async Task TestDeskDelegation(Settings settings)

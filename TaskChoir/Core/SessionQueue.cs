@@ -38,6 +38,7 @@ internal sealed class SessionQueue(Store store, IRunner runner, TimeProvider? ti
         if (!Enum.IsDefined(policy.Mode) || policy.Interval <= TimeSpan.Zero || policy.Interval > TimeSpan.FromDays(1))
             throw new ArgumentOutOfRangeException(nameof(policy));
         agents = run.ResolveModels(agents);
+        ImageRepair.CheckRoute(run, agents);
         if (run.Revision != null) RequirementVersion.Guard(store, run, agents, fresh);
         if (run.Coordinator != null) Director.Guard(store, run, agents, retry, approved);
         if (run.Project != null) ProjectRun.Guard(store, run, agents, policy, retry, approved);

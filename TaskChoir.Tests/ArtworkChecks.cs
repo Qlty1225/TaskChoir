@@ -110,5 +110,9 @@ internal static partial class Checks
         TestApiArtwork();
         await TestBlindImages();
         await TestDeskArtwork();
+        await TestArtworkRecovery();
+        TestArtworkStyle();
+        await TestArtworkZoom();
+        await TestBitmapRevisions();
     }
 }

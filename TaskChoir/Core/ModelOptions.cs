@@ -26,6 +26,14 @@ internal static class ModelOptions
         _ => []
     };
 
+    // The ACP wire vocabulary is wider than any one client's menu. Preserve
+    // it in Valid() so old receipts remain readable. A live listing for the
+    // exact model overrides the local suggestions when editing a draft.
+    private static readonly string[] HarnessLevels = ["off", "low", "high", "max"];
+    internal static IReadOnlyList<string> Choices(Adapter kind, string id, ListedModel? entry = null) =>
+        entry?.Id == id && entry.Levels != null ? entry.Levels :
+        kind == Adapter.DeepSeekHarness ? HarnessLevels : Levels(kind, id);
+
     internal static bool Known(string? value) => value != null && Acp.Contains(value);
 
     internal static bool Supports(Adapter kind, string model, string? level) =>

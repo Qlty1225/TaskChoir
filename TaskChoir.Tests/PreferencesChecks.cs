@@ -133,7 +133,8 @@ internal static partial class Checks
         Check(Named<CheckBox>("KeepNativeHistory").IsChecked == false && Named<CheckBox>("KeepNativeHistory").IsEnabled,
             "plain sessions permit an explicit native-history opt-in under the new preference");
         await ui.Press("取消"); await ui.Press("主控协作"); await ui.Press("开始协作");
-        await ui.Press("核对主控与范围");
+        Check(ui.Buttons().Any(b => AutomationProperties.GetName(b) == "仅发送规划") && fake.Calls.IsEmpty,
+            "the default hold applies equally to coordinator draft approvals");
         Check(ui.Text("后续本机成员的工作目录") && Walk<TextBlock>(shell).Any(t => t.Text == workspace && t.IsEnabled),
             "an API planning step also discloses the working folder for later local collaborators");
         await ui.Press("更改目录");

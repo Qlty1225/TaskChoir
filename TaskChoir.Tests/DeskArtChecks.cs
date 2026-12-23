@@ -56,6 +56,10 @@ internal static partial class Checks
         var plan = DeskProposal.Review(agent, folder, ask, null, null, allowArtwork: true);
         var still = SolidFrame();
         var native = plan.Answer(new Output("") { ImagePng = still.Encode() });
+        var mixed = plan.Answer(new Output("销量对比\n```svg\n" + drawing + "\n```\n来源为示例"));
+        Check(mixed.Artwork != null && mixed.Text == "销量对比\n来源为示例" &&
+            plan.Answer(new Output("数据来源 A") { ImagePng = still.Encode() }).Text == "数据来源 A",
+            "keep captions and sources on the desktop without reading image markup");
         Check(native.Artwork?.PixelWidth == still.Width && native.Text == "成员已返回图片。" &&
             !DeskProposal.Review(agent, folder, ask, still, null, allowArtwork: true).ImageRequested &&
             !DeskProposal.Review(agent, folder, ask, null, null).ImageRequested,

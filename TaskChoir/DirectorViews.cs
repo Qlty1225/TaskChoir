@@ -9,7 +9,7 @@ namespace TaskChoir;
 internal sealed partial class Workbench
 {
     private bool CanDelegate => ManagedDraft && draft.Seats.Count >= 2 && !draft.NeedsController;
-    private bool HoldDelegation => prefs.PauseByDefault || draft.ConfirmHandoffs;
+    private bool HoldDelegation => draft.ConfirmHandoffs;
 
     private static UIElement PlanningTeam(Coordination coordinator, List<Agent> targets)
     {
@@ -27,7 +27,14 @@ internal sealed partial class Workbench
                 (info.Model == "" ? T("客户端默认", "Client default") : info.Model) + "   ·   " +
                 ModelOptions.Label(info.Effort) + (info.Effort == "" ? "" : " (" + info.Effort + ")") :
                 target == null ? "" : "   ·   " + T("请求模型 ", "Requested model ") + RequestLabel(target);
-            var who = Col(Txt(m.Name + model, 13, Ink, true, true));
+            bool harness = target?.Kind == Adapter.DeepSeekHarness && HarnessSource(target.Model).Length > 0;
+            var who = harness
+                ? Col(Txt(m.Name + "   ·   " + ShortModelName(target!) + "   ·   " +
+                    T("推理 ", "Effort ") + ModelOptions.Label(target!.Effort) +
+                    (target.Effort == "" ? "" : " (" + target.Effort + ")"), 13, Ink, true, true),
+                    Txt((m.Candidate?.Channel is { } channel ? channel + "   ·   " : "") +
+                        T("请求模型 ", "Requested model ") + target.Model, 12.5, Muted, false, true))
+                : Col(Txt(m.Name + model, 13, Ink, true, true));
             if (m.Brief.Length > 0) who.Children.Add(Txt(m.Brief, 12.5, Ink, false, true));
             if (target != null)
                 who.Children.Add(Txt(target.IsApi ? new Uri(target.Host).Authority : target.Location, 12, Muted, false, true));
@@ -48,8 +55,21 @@ internal sealed partial class Workbench
             Notify(T("请先输入共同任务。", "Enter your task."));
             return;
         }
-        ReviewCoordination(ControllerIndex(), 1, !HoldDelegation, quick: true);
+        if (CheckDraftLevels()) ReviewDelegation();
     });
+
+    // Both Start and Delegate reach the same review. Preparing a review
+    // never grants dispatch, even when the draft suggests automatic mode.
+    private void ReviewDelegation()
+    {
+        if (draft.NeedsController)
+        {
+            Notify(T("原主控不可用，请先重新选择主控。", "Original coordinator unavailable. Choose a replacement first."));
+            return;
+        }
+        if (!CanDelegate) { CoordinatorSetup(ControllerIndex(), 1, !HoldDelegation); return; }
+        ReviewCoordination(ControllerIndex(), 1, !HoldDelegation, quick: true);
+    }
 
     private static string CallLimit(int workers, int budget) => T(
         $"最多 {3 + workers + budget} 次调用   ·   主控 3 次，执行最多 {workers} 次，返工最多 {budget} 次",
@@ -62,11 +82,11 @@ internal sealed partial class Workbench
         var seats = CoordinatorSeats();
         var r = Director.Create(draft.Text, draft.Folder, draft.Limit, seats, seats[leader].AgentId,
             DraftRoster(), draft.Storage, budget, automatic, shareModels);
-        string warning = automatic ? T("主控按目标选人、分工、复核与汇总。允许在下列团队内自动转交。随时可接管，长答复、敏感内容或无效计划会暂停。",
-            "The coordinator assigns, reviews and synthesizes. Replies may be shared automatically within this team. Take over anytime. Long replies, sensitive content or invalid plans pause dispatch.") :
+        string warning = automatic ? T("确认一次后，主控将直接调用选中的成员，自动复核、按需返工并汇总。只在下列团队内转交，遇到长答复、疑似凭据或无效计划会暂停。可随时接管。",
+            "One approval covers assignments, worker calls, review, revisions and synthesis within this team. Take over anytime. Long replies, likely credentials or invalid plans pause dispatch.") :
             T("只向主控发送规划请求，其他步骤将等你确认。", "Only the coordinator receives a planning request. All later calls wait for approval.");
         if (queue.Busy) warning += T(" 本任务将排队，可在启动前撤回。", " Queued. Withdraw before startup.");
-        void EditScope() { CloseDialog(); Safe(() => CoordinatorSetup(leader, budget, automatic)); }
+        void EditScope() { CloseDialog(); Safe(() => CoordinatorSetup(leader, budget, automatic, shareModels)); }
         var share = new CheckBox
         {
             Name = "ShareCandidateModels", IsChecked = shareModels, VerticalAlignment = VerticalAlignment.Center,
@@ -86,10 +106,10 @@ internal sealed partial class Workbench
             automatic ? T("授权本次自动执行", "Authorize this run") : T("仅发送规划", "Send plan request"), () => Start(r),
             CallLimit(seats.Length - 1, budget) + "\n" + warning +
                 T("\n只读文本任务。另行确认的重试不计入上限。", "\nRead-only text task. Separately approved retries are additional."),
-            back: quick ? null : () => CoordinatorSetup(leader, budget, automatic), editFolder: true, planActions: edits);
+            back: quick ? null : () => CoordinatorSetup(leader, budget, automatic, shareModels), editFolder: true, planActions: edits);
     }
 
-    private void CoordinatorSetup(int leader = -1, int budget = 1, bool auto = false)
+    private void CoordinatorSetup(int leader, int budget, bool auto, bool shareModels = false)
     {
         if (sample || string.IsNullOrWhiteSpace(draft.Text))
             throw new InvalidOperationException(T("请先输入共同任务。", "Enter a shared brief first."));
@@ -139,7 +159,7 @@ internal sealed partial class Workbench
                 "Manual retries need separate approval and are additional. Each real call may incur charges."), 12.5, Muted, false, true)), Tint, 10, 12, Clear),
             Space(15), autoRun, Space(7), explanation, Space(11),
             Txt(T("此模式处理文本，成员按只读要求工作。主控的判断仍需核实。", "This workflow requests read-only text work. Verify the coordinator's conclusions."), 12, Muted, false, true));
-        void Review() => ReviewCoordination(pick.SelectedIndex, cap.SelectedIndex, autoRun.IsChecked == true, false);
+        void Review() => ReviewCoordination(pick.SelectedIndex, cap.SelectedIndex, autoRun.IsChecked == true, false, shareModels);
         Modal(T("主控协作", "Coordinator"), panel, Buttons(Btn(T("取消", "Cancel"), CancelDialog, style: "quiet"),
             Btn(T("核对主控与范围", "Review team and scope"), () => Safe(Review), style: "main")), 625);
     }
@@ -168,9 +188,18 @@ internal sealed partial class Workbench
                 EditFeedback(run, () => Director.Advance(run));
             }), style: "soft", small: true));
         int calls = run.Parts.Sum(p => p.Calls.Count);
+        int submitted = run.Parts.Sum(p => p.Calls.Count(c => c.Data.Submitted != null));
         var panel = Col(Spread(name, actions), Space(5),
-            Txt(T($"已调用 {calls} 次（含重试）   ·   返工 {run.Parts.Count(p => p.Phase == Phase.Refinement)}/{c.ReworkBudget}   ·   首次授权最多 {c.Maximum} 次",
-                $"Calls {calls} incl. retries   ·   Revisions {run.Parts.Count(p => p.Phase == Phase.Refinement)}/{c.ReworkBudget}   ·   Initial cap {c.Maximum}"), 12.5, Muted, false, true));
+            Txt(T($"尝试 {calls} 次，已提交 {submitted} 次   ·   返工 {run.Parts.Count(p => p.Phase == Phase.Refinement)}/{c.ReworkBudget}   ·   计划上限 {c.Maximum} 次",
+                $"Attempts {calls}   ·   Submitted {submitted}   ·   Revisions {run.Parts.Count(p => p.Phase == Phase.Refinement)}/{c.ReworkBudget}   ·   Plan limit {c.Maximum}"), 12.5, Muted, false, true));
+        if (running && !run.SaveFailed && engine is { PauseRequested: false } current)
+        {
+            string mode = current.AutoDispatching
+                ? T("自动执行中。主控分工后直接调用成员，按计划复核和汇总。", "Automatic dispatch is on. Workers, review and synthesis follow the plan.")
+                : T("逐步确认中。本批结束后，未发送的任务将等待确认。", "Step-by-step mode. Further handoffs wait for approval.");
+            panel.Children.Add(Space(6));
+            panel.Children.Add(Txt(mode, 13, current.AutoDispatching ? Mint : Violet, true, true));
+        }
         if (needsInput || running && engine?.PauseRequested == true || run.Done)
         {
             panel.Children.Add(Space(6));

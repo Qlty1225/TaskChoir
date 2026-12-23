@@ -46,6 +46,7 @@ internal sealed partial class Workbench
     private static string CallOutcome(CallFacts f) => f.End switch
     {
         CallEnd.Failed when f.Issue == CallIssue.Timeout => T("调用超时", "Timed out"),
+        CallEnd.Failed when f.Issue == CallIssue.EffortSelection => T("推理档位未确认", "Effort not confirmed"),
         CallEnd.Failed when f.Issue == CallIssue.ModelSwitch => T("模型切换不符", "Switch mismatch"),
         CallEnd.Failed => f.HttpStatus is >= 400 ? $"HTTP {f.HttpStatus}" : T("调用失败", "Failed"),
         CallEnd.Cancelled => T("已停止", "Stopped"),
@@ -80,6 +81,8 @@ internal sealed partial class Workbench
         CallIssue.Start => T("没有启动进程的记录。请检查本机程序和工作目录。", "No process start was recorded. Check the executable and working folder."),
         CallIssue.ClientExit => T("客户端异常退出。请在客户端检查登录状态和运行权限。", "Client exited with an error. Check sign-in and permissions."),
         CallIssue.Session => T("客户端未完成会话准备。请检查 ACP 版本和模型设置。", "Session setup failed. Check the ACP version and model settings."),
+        CallIssue.EffortSelection => T("ACP 未确认请求的推理档位，任务未发送。请读取客户端型号，改选支持的档位或跟随默认。",
+            "ACP did not confirm the requested effort. No brief sent. List client models and choose an available level or the default."),
         CallIssue.ModelSwitch => T("客户端选择了其他模型，工作台没有发送任务。", "The selected model differed. The brief was withheld."),
         CallIssue.InvalidReply or CallIssue.MissingReply => T("未解析到完整有效的答复。请核对接口协议和输出限制。", "No complete valid answer. Check the protocol and output limits."),
         _ => T("本次调用未完成。", "The attempt did not complete.")

@@ -124,7 +124,9 @@ internal sealed partial class Workbench
                         null => "", { Length: 0 } => T("跟随默认", "Use default"), _ => string.Join(" · ", option.Levels)
                     };
                     var name = Col(Txt(option.Title, 13, Ink, true));
-                    if (option.Title != option.Id) name.Children.Add(Txt(option.Id, 12, Muted));
+                    if (original.Kind == Adapter.DeepSeekHarness && HarnessSource(option.Id) is { Length: > 0 } source)
+                        name.Children.Add(Txt(source, 12, Violet, true, true));
+                    if (option.Title != option.Id) name.Children.Add(Txt(option.Id, 12, Muted, false, true));
                     if (hint.Length > 0) name.Children.Add(Txt(hint, 11.5, Muted, false, true));
                     var choose = Click(Spread(name, Symbol("\uE76C", 12, Violet)), () =>
                     {

@@ -191,6 +191,8 @@ internal sealed class Session
     public bool Offline { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool ImageRequested { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ImageRepair? Repair { get; init; }
     public bool Chinese { get; init; }
     public bool ConfirmHandoffs { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -226,7 +228,10 @@ internal sealed class Session
     public System.Text.Json.JsonElement? Comparison { get; set; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public System.Text.Json.JsonElement? Revision { get; set; }
-    [JsonIgnore] public string Title => Project?.Revision is { } pv ? $"v{pv.Number} · " + Words.Short(Text) :
+    [JsonIgnore] public string Title => Repair is { Editing: true } && Parts.Count == 1
+        ? (Chinese ? "改图 · " : "Edit image · ") + Words.Short(Parts[0].Role)
+        : Repair != null ? (Chinese ? "补图 · " : "Image retry · ") + Words.Short(Text) :
+        Project?.Revision is { } pv ? $"v{pv.Number} · " + Words.Short(Text) :
         RequirementVersion.Number(this) is > 1 and var number
         ? $"v{number} · " + Words.Short(Text) : Words.Short(Text);
     [JsonIgnore] public bool Active => Parts.Any(o => o.Active);

@@ -59,14 +59,15 @@ internal static partial class Checks
         bool guide = args is ["--check-navigation"];
         bool quick = args is ["--check-direct"];
         bool steer = args is ["--check-takeover"];
-        bool artwork = args is ["--check-artwork"] or ["--check-artwork", _];
+        bool layout = args is ["--check-layout"] or ["--check-layout", _];
+        bool artwork = args is ["--check-artwork"] or ["--check-artwork", _] or ["--check-artwork", _, _];
         bool nativeGuide = args is ["--check-navigation-native"];
         bool speechFiles = args is ["--check-speech-files"];
         bool directory = args is ["--check-directory"];
         bool folders = args is ["--check-folders"] or ["--check-folders", _];
         int soakMinutes = 0;
         if (args is ["--soak-minutes", var length] && (!int.TryParse(length, out soakMinutes) || soakMinutes is < 1 or > 1440)) return 2;
-        if (args.Length > 0 && !artwork && !longWait && !benchmark && !capacity && !collaboration && !versions && !director &&
+        if (args.Length > 0 && !layout && !artwork && !longWait && !benchmark && !capacity && !collaboration && !versions && !director &&
             !project && !verifier && !projectVersions && !memory && !arena && !teams && !leader && !exercise && !history &&
             !models && !workspace && !members && !reader && !organize && !preferences && !preview && !recovery && !background && !held && !office && !report && !voice && !screen && !spoken && !guide && !quick && !steer && !nativeGuide && !speechFiles && !directory && !folders && soakMinutes == 0) return FixtureEntry(args);
         var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
@@ -78,9 +79,19 @@ internal static partial class Checks
             try
             {
                 Directory.CreateDirectory(sandbox);
+                if (layout)
+                {
+                    await TestLayout(args.Length == 2 ? args[1] : null);
+                    await TestReading();
+                    await TestFormattedReport();
+                    Console.WriteLine($"PASS   {passed} layout checks");
+                    exit = 0;
+                    return;
+                }
                 if (artwork)
                 {
                     await TestArtwork(args.Length == 2 ? args[1] : null);
+                    await TestArtworkRevisions(args.Length == 3 ? args[1] : null, args.Length == 3 ? args[2] : null);
                     Console.WriteLine($"PASS   {passed} agent artwork checks");
                     exit = 0;
                     return;
@@ -367,7 +378,9 @@ internal static partial class Checks
                     exit = 0;
                     return;
                 }
+                await TestLayout();
                 await TestArtwork();
+                await TestArtworkRevisions();
                 await TestEngine();
                 await TestCollaborationControls();
                 await TestAdapters();

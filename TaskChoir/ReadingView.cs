@@ -16,7 +16,7 @@ internal sealed partial class Workbench
     internal Action<string>? CopyReplyText { private get; init; }
 
     private void OpenReader(Session run, Part? initial = null, bool search = false,
-        string keyword = "", int startAt = 0, bool single = false)
+        string keyword = "", int startAt = 0, bool single = false, bool raw = false)
     {
         if (AnswerReader.Open(run) is not { } reader)
         {
@@ -33,8 +33,15 @@ internal sealed partial class Workbench
         body.IsInactiveSelectionHighlightEnabled = true;
         body.SelectionBrush = Paint("#A294F3");
         AutomationProperties.SetName(body, T("答复正文", "Reply text"));
+        var print = ReplyDocument.Create("", readingSize, 680);
+        print.Name = "ReadingLayout";
+        AutomationProperties.SetName(print, T("排版答复", "Formatted reply"));
+        var surface = new Grid();
+        surface.Children.Add(body);
+        surface.Children.Add(print);
         var query = Input(keyword, T("在答复中查找", "Find in replies"), 180);
         query.Name = "ReplyQuery";
+        query.ToolTip = T("查找时按原文定位，清除后返回阅读", "Search uses original text. Clear to return to reading.");
         var counts = Txt("", 12, Violet, true);
         var position = Txt("", 12, Muted, true);
         var caption = Txt("", 12, Muted);
@@ -53,6 +60,8 @@ internal sealed partial class Workbench
         sources.Name = "ReadingSource";
         var font = Txt("", 12, Muted, true);
         Button before = null!, after = null!, previous = null!, next = null!, smaller = null!, larger = null!, selection = null!;
+        var toggle = new Border();
+        Button rawButton = null!, styledButton = null!;
         before = IconBtn("\uE70E", T("上一处匹配", "Previous match"), () => Navigate(-1), "soft");
         after = IconBtn("\uE70D", T("下一处匹配", "Next match"), () => Navigate(1), "soft");
         previous = IconBtn("\uE76B", T("上一段", "Previous segment"), () => Segment(page - 1));
@@ -62,6 +71,30 @@ internal sealed partial class Workbench
         selection = Btn(T("摘录到新草稿", "Draft from selection"), () => Safe(Excerpt), "\uE70F", "link", true);
         var choose = Btn(T("定位步骤", "Go to step"), () => GoToStep(run, item.Part), "\uE8FD", "quiet", true);
 
+        rawButton = Btn(T("查看原文", "Original"), () => { raw = true; Display(); }, "\uE943", "quiet", true);
+        styledButton = Btn(T("排版阅读", "Format"), () => { raw = false; Display(); }, "\uE8A5", "soft", true);
+        bool Formatted() => !raw && query.Text.Length == 0;
+        void CanExcerpt() => selection.IsEnabled = Formatted() ? !print.Selection.IsEmpty : body.SelectionLength > 0;
+        void Display()
+        {
+            bool styled = Formatted();
+            toggle.Child = styled ? rawButton : styledButton;
+            styledButton.IsEnabled = query.Text.Length == 0;
+            styledButton.ToolTip = styledButton.IsEnabled ? null : T("清除查找后可切换", "Clear search to switch");
+            body.Visibility = styled ? Visibility.Collapsed : Visibility.Visible;
+            print.Visibility = styled ? Visibility.Visible : Visibility.Collapsed;
+            if (styled && body.Tag != null && (!Equals(print.Tag, body.Tag) || print.FontSize != readingSize))
+            {
+                bool changed = !Equals(print.Tag, body.Tag);
+                double offset = print.VerticalOffset;
+                ReplyDocument.Render(print, body.Text, readingSize);
+                print.Tag = body.Tag;
+                if (changed) print.ScrollToHome();
+                else print.ScrollToVerticalOffset(offset);
+            }
+            CanExcerpt();
+        }
+
         void Zoom(int delta)
         {
             readingSize = Math.Clamp(readingSize + delta, 12, 23);
@@ -70,13 +103,15 @@ internal sealed partial class Workbench
             font.Text = readingSize.ToString();
             smaller.IsEnabled = readingSize > 12;
             larger.IsEnabled = readingSize < 23;
+            Display();
         }
 
         void Excerpt()
         {
-            if (body.SelectionLength == 0) return;
+            var snippet = Formatted() ? print.Selection.Text : body.SelectedText;
+            if (snippet.Length == 0) return;
             var material = T("请根据以下摘录继续完成任务。", "Continue the task using the following excerpt.") +
-                "\r\n\r\n【" + item.Title + "】\r\n" + body.SelectedText;
+                "\r\n\r\n【" + item.Title + "】\r\n" + snippet;
             if (material.Length > TextLimits.Brief) { Notify(T("摘录过长。", "Selection too long.")); return; }
             CloseDialog();
             EditFromSession(run, material, false);
@@ -100,7 +135,7 @@ internal sealed partial class Workbench
             position.Text = T($"第 {page + 1}/{item.Pages.Length} 段", $"Segment {page + 1}/{item.Pages.Length}");
             previous.IsEnabled = page > 0; next.IsEnabled = page < item.Pages.Length - 1;
             body.Select(offset - frame.Start, length);
-            selection.IsEnabled = body.SelectionLength > 0;
+            Display();
             changing = false;
             if (length == 0) body.ScrollToHome();
             else Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() =>
@@ -168,6 +203,7 @@ internal sealed partial class Workbench
             else
             {
                 body.Select(body.SelectionStart, 0);
+                Display();
                 CountMatches();
             }
         }
@@ -175,7 +211,7 @@ internal sealed partial class Workbench
         void ReturnToReader()
         {
             int offset = hit >= 0 ? matches.At(hit).Offset : item.Pages[page].Start;
-            OpenReader(run, item.Part, false, query.Text, offset, only.IsChecked == true);
+            OpenReader(run, item.Part, false, query.Text, offset, only.IsChecked == true, raw);
         }
 
         sources.SelectionChanged += (_, _) =>
@@ -189,8 +225,9 @@ internal sealed partial class Workbench
         };
         body.SelectionChanged += (_, _) =>
         {
-            if (!changing) selection.IsEnabled = body.SelectionLength > 0;
+            if (!changing) CanExcerpt();
         };
+        print.SelectionChanged += (_, _) => { if (!changing) CanExcerpt(); };
         query.TextChanged += (_, _) => Search(true);
         only.Click += (_, _) => Search(true);
         var input = Hint(query, T("输入关键词查找答复", "Find a word or phrase"));
@@ -206,9 +243,9 @@ internal sealed partial class Workbench
         DockPanel.SetDock(navigation, Dock.Right);
         find.Children.Add(navigation);
         find.Children.Add(input);
-        var top = Spread(sources, Row(X(12), smaller, font, larger, X(12), choose));
+        var top = Spread(sources, Row(X(8), toggle, X(6), smaller, font, larger, X(8), choose));
         var bottom = Spread(Row(caption, X(10), selection), Row(previous, X(5), position, X(5), next));
-        var panel = Col(top, Space(10), find, Space(4), context, Space(6), Box(body, "#F8F9FD", 11, 12, Clear), Space(7), bottom);
+        var panel = Col(top, Space(10), find, Space(4), context, Space(6), Box(surface, White, 11, 12), Space(7), bottom);
         panel.PreviewKeyDown += (_, e) =>
         {
             if (e.Key == Key.F3 || e.Key == Key.Enter && query.IsKeyboardFocused)
@@ -218,13 +255,16 @@ internal sealed partial class Workbench
             }
         };
         var copy = Btn(T("复制整份", "Copy reply"), () => Copy(item.Text), "\uE8C8", "soft", true);
+        copy.ToolTip = T("保留原始标记和换行", "Keep original markup and line breaks");
+        var plain = Btn(T("复制纯文本", "Copy plain text"), () => Copy(ReplyPresentation.Plain(item.Text)), style: "plain", small: true);
+        plain.ToolTip = T("去掉排版标记，表格各列以制表符分隔", "Remove formatting and separate table columns with tabs");
         var export = Btn(T("导出这份答复", "Export reply"), () => ExportReply(run, item, ReturnToReader), "\uE896", "plain", true);
         var close = Btn(T("完成阅读", "Done"), CancelDialog, style: "main", small: true);
         Zoom(0);
         startAt = Math.Clamp(startAt, 0, item.Text.Length - 1);
         Highlight(section, startAt, 0);
-        Modal(T("阅读答复", "Read replies"), panel, Buttons(export, copy, close), 812,
-            focus: search ? query : body, fit: () => body.Height = Math.Clamp(ActualHeight - 414, 143, 680));
+        Modal(T("阅读答复", "Read replies"), panel, Buttons(export, plain, copy, close), 828,
+            focus: search ? query : Formatted() ? print : body, fit: () => surface.Height = Math.Clamp(ActualHeight - 414, 143, 680));
         dialogQuery = query;
         Search(false);
         if (matches.Count > 0)

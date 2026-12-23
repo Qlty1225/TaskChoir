@@ -220,18 +220,22 @@ internal sealed partial class DeskPanel : UserControl, IDisposable
             var member = original;
             var id = Input(member.Model, T("模型 ID", "Model ID"), 160);
             var effort = Workbench.EffortSelector(member, id, true);
-            choice = () => member with { Model = id.Text.Trim(), Effort = effort.Selected() };
+            var level = (ComboBox)effort.Field;
+            Agent Selected() => member with { Model = id.Text.Trim(), Effort = effort.Selected() };
             var select = Workbench.ModelSelector(member, id, member.IsApi ? "Model ID" : T("客户端默认", "Client default"));
             options.Child = Col(Space(8), select, Space(8), Spread(Txt(T("推理强度", "Effort"), 12.5, Muted, true), effort.Field));
             options.Visibility = Visibility.Collapsed;
             void Refresh()
             {
-                var chosen = choice();
-                label.ToolTip = label.Text = Workbench.RequestLabel(chosen);
+                choice = level.SelectedIndex < 0 ? null : Selected;
+                if (choice == null) options.Visibility = Visibility.Visible;
+                label.ToolTip = label.Text = choice == null
+                    ? T("当前推理档位不可用，请重新选择。", "The current effort is unavailable. Choose a new level.")
+                    : Workbench.RequestLabel(choice());
                 ContextOption(false);
             }
             id.TextChanged += (_, _) => Refresh();
-            ((ComboBox)effort.Field).SelectionChanged += (_, _) => Refresh();
+            level.SelectionChanged += (_, _) => Refresh();
             Refresh();
         }
         var picker = Pick(setup.Members.Select(m => m.Label + "  ·  " + m.Transport), 0, Select, T("助手成员", "Assistant member"));

@@ -225,6 +225,18 @@ internal sealed partial class Workbench
                             $"Shared range   {source.Name} · {source.Phase.Caption()} · characters {range.Start + 1:N0}–{range.Start + range.Length:N0}"));
                     }
                 Message(title, prompt, Violet);
+                if (f.ReferenceDigest != null)
+                {
+                    var edit = row.Run.Repair;
+                    if (edit?.ReferenceDigest == f.ReferenceDigest && ImageRepair.Valid(row.Run) &&
+                        edit.ReferencePng is { } reference && NativeImage.Open(reference) is { } preview)
+                    {
+                        Note(f.Submitted == null ? T("已准备参考图 · 无提交记录", "Prepared reference · No submission recorded") :
+                            T("随本次请求提交的参考图", "Reference attached to this request"));
+                        lines.Children.Add(new Image { Source = preview, MaxHeight = 210, Name = "ReceiptReference" });
+                    }
+                    else Note(T("参考图与回执不符，已隐藏。", "Reference withheld due to a digest mismatch."), true);
+                }
             }
             if (row.Part.Latest?.Id == f.Id && f.AnswerDigest != null)
             {
@@ -330,6 +342,7 @@ internal sealed partial class Workbench
             }
             if (!f.IsApi) Field(T("会话 ID", "Session ID"), f.SessionId, copy: true);
             Field(T("指令 SHA-256", "Prompt SHA-256"), f.PromptDigest, copy: true, optional: true);
+            Field(T("参考图 SHA-256", "Reference SHA-256"), f.ReferenceDigest, copy: true, optional: true);
             Field(T("答复 SHA-256", "Answer SHA-256"), f.AnswerDigest, copy: true);
             if (f.AnswerDigest != null && row.Part.Latest?.Id == f.Id)
             {

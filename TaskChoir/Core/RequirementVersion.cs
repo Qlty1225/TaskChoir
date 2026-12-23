@@ -32,7 +32,7 @@ internal static partial class RequirementVersion
         n.TryGetInt32(out int number) && number is > 1 and < int.MaxValue ? number : 1;
 
     internal static bool Candidate(Session run) => run.Done && !run.InQueue && !run.SaveFailed && !run.Temporary &&
-        !run.Offline && !run.Probe && run.Acceptance == null && run.Coordinator == null && run.Project == null &&
+        !run.Offline && !run.Probe && run.Acceptance == null && run.Coordinator == null && run.Project == null && run.Repair == null &&
         (run.Comparison == null || UserFeedback.BallotFor(run) is { State: not Preference.Pending }) &&
         run.Parts.All(p => p.Adopted == null && (p.Latest?.HasReply == true || run.Revision != null && p.Calls.Count == 0));
 

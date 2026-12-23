@@ -72,6 +72,8 @@ internal static partial class Checks
             run.Parts.Select(p => p.Phase).SequenceEqual([Phase.Planning, Phase.Work, Phase.Work, Phase.Review, Phase.Refinement, Phase.Synthesis]),
             "the selected coordinator plans, dispatches a dependency chain, reviews, revises once and synthesizes");
         var requests = f.Calls.ToArray();
+        CheckCoordinatorExcerpts(run, requests);
+        await CheckLegacyCoordinator(store, New(storage: HistoryMode.Temporary), members, policy);
         Check(requests.Select(r => r.Agent.Id).SequenceEqual(["lead", "prices", "shipping", "lead", "shipping", "lead"]) &&
             requests[0].Prompt.Contains("Birch Lab") && !requests[0].Prompt.Contains("127.0.0.1") &&
             !requests[1].Prompt.Contains("物流审核") && requests[2].Prompt.Contains("商品小计 120 元") &&
@@ -274,10 +276,18 @@ internal static partial class Checks
         Check(Has("主控协作") && Has("手动分工") && ui.Text("执行候选") && !ui.Text("最终汇总") &&
             Walk<TextBox>(shell).All(t=>!AutomationProperties.GetName(t).EndsWith(" 分工")),
             "a new multi-agent task starts in coordinator mode without fixed role fields");
+        var dispatch = Walk<CheckBox>(shell).Single(b => b.Name == "DispatchAfterPlan");
+        Check(dispatch.IsChecked == true && Has("交给主控"), "standard and quick start suggest the same automatic scope");
+        dispatch.IsChecked = false;
+        dispatch.RaiseEvent(new System.Windows.RoutedEventArgs(CheckBox.ClickEvent));
+        await ui.Layout();
+        Check(Has("先看计划") && !Has("交给主控"), "the draft can explicitly choose planning only");
         await ui.Press("开始协作");
+        Check(Has("仅发送规划") && !Has("授权本次自动执行"), "planned holds reach a one-call approval from Start");
+        await ui.Press("调整范围");
         await ui.Shot("coordinator-setup-zh", 880, 570);
         Check(ui.Text("最多 6 次调用") && ui.Text("先只调用主控规划") && runner.Calls.IsEmpty,
-            "Chinese compact coordinator setup discloses the budget and defaults to manual release");
+            "Chinese compact coordinator setup discloses the budget and respects manual release");
         await ui.Press("核对主控与范围");
         await ui.Press("取消"); await ui.Press("取消");
         Check(runner.Calls.IsEmpty && store.Load().Count == 0 && Brief().Text.StartsWith("三件商品"),
@@ -286,7 +296,7 @@ internal static partial class Checks
         var original = Walk<TextBox>(shell).First(t=>AutomationProperties.GetName(t).EndsWith(" 分工"));
         original.Text = "private-manual-role";
         await ui.Press("主控协作");
-        await ui.Press("开始协作"); await ui.Press("核对主控与范围"); await ui.Press("仅发送规划");
+        await ui.Press("开始协作"); await ui.Press("仅发送规划");
         await ui.Until(() => Has("手动分派"));
         await ui.Shot("coordinator-held-zh", 1080, 810);
         Check(Has("检查并转交") && runner.Calls.Count == 1, "manual WPF planning waits for a user before its first worker");
@@ -308,10 +318,7 @@ internal static partial class Checks
         await ui.Layout();
         Brief().Text = "Check delivery above the free shipping threshold.";
         await ui.Press("Start session");
-        var auto = Walk<CheckBox>(shell).Single(c => c.Name == "CoordinatorAutomatic");
-        auto.IsChecked = true;
-        auto.RaiseEvent(new System.Windows.RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
-        await ui.Press("Review team and scope");
+        Check(!Has("Review team and scope") && Has("Adjust scope"), "standard Start needs only one consent dialog");
         await ui.Shot("coordinator-confirm-en", 880, 570);
         Check(Has("Authorize this run") && ui.Text("Orchid Studio") && ui.Text("Iris Works") && runner.Calls.IsEmpty,
             "English auto consent displays the actual candidate pool before sending");
@@ -342,8 +349,13 @@ internal static partial class Checks
         await ui.Layout();
         Check(ui.Text("商品定价"), "the selected preferences are visible before sending");
         await ui.Press("开始协作");
+        await ui.Press("调整范围");
+        var automatic = Walk<CheckBox>(shell).Single(b => b.Name == "CoordinatorAutomatic");
         Check(Walk<ComboBox>(shell).Single(b=>b.Name=="CoordinatorChoice").SelectedIndex==1 &&
-            Walk<CheckBox>(shell).Single(b=>b.Name=="CoordinatorAutomatic").IsChecked==false, "new planning consent does not inherit an earlier automatic grant");
+            automatic.IsChecked == true && pairRunner.Calls.IsEmpty, "opening the proposed automatic scope never grants permission");
+        automatic.IsChecked = false;
+        automatic.RaiseEvent(new System.Windows.RoutedEventArgs(CheckBox.ClickEvent));
+        await ui.Layout();
         await ui.Press("核对主控与范围"); await ui.Press("仅发送规划");
         await ui.Until(()=>Has("手动分派"));
         Check(pairRunner.Calls.Count == 1 && pairRunner.Calls.Single().Agent.Id == "prices" && pairRunner.Calls.Single().Prompt.Contains("计划、复核与汇总") &&

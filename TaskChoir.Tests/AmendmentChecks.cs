@@ -55,6 +55,8 @@ internal static partial class Checks
         {
             await issued.Task.WaitAsync(TimeSpan.FromSeconds(4));
             var run = queue.Active!;
+            Check(queue.Engine?.AutoDispatching == true && ui.Text("自动执行中。主控分工后直接调用成员") && runner.Calls.Count == 1,
+                "the active plan makes the next automatic handoff visible before work starts");
             Check(Director.HeldAssignments(run).Length == 0 && Has("接管并补充"),
                 "running steps are read only and display a separate takeover action");
             await ui.Press("桌面助手");

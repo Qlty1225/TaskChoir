@@ -1,7 +1,5 @@
 using System.Windows;
 using System.Windows.Controls;
-using System.Windows.Documents;
-using System.Windows.Media;
 using Microsoft.Win32;
 using static TaskChoir.Ui;
 using static TaskChoir.Words;
@@ -70,7 +68,7 @@ internal sealed partial class Workbench
             format = (ReportFormat)index;
             bool rich = format is ReportFormat.Html or ReportFormat.Word;
             formatHelp.Text = rich ?
-                T("支持标题、加粗、引用、代码和简单表格。链接保留为文字。", "Headings, bold, quotes, code and simple tables. Links stay plain text.") :
+                T("支持标题、表格、代码和一张兼容的 SVG 图。链接保留为文字。", "Headings, tables, code and one supported SVG drawing. Links stay plain text.") :
                 T("原样保存下方文字，使用 UTF-8 编码。", "Save the text below as UTF-8.");
             Switch(formatted && rich);
         }
@@ -146,86 +144,27 @@ internal sealed partial class Workbench
 
     private static RichTextBox PaperPreview(string source, out bool clipped)
     {
-        var doc = new FlowDocument
+        int length = Math.Min(16_000, source.Length);
+        if (!TextLimits.Boundary(source, length)) length--;
+        string visible = source[..length];
+        clipped = length < source.Length;
+        if (PaperLayout.Read(visible).Skip(230).Any())
         {
-            PagePadding = new Thickness(20, 15, 20, 15), FontFamily = Ui.Font, FontSize = 14,
-            Foreground = Paint(Ink), Background = Paint(White)
-        };
-        Paragraph Line(string text, PaperKind kind, bool header = false)
-        {
-            bool literal = kind == PaperKind.Code;
-            bool heading = kind is PaperKind.Title or PaperKind.Section or PaperKind.Subheading;
-            var p = new Paragraph
+            int lines = 0, cut = 0;
+            while (lines++ < 230 && cut < visible.Length)
             {
-                FontSize = kind switch { PaperKind.Title => 23, PaperKind.Section => 18, PaperKind.Subheading => 16, _ => 14 },
-                FontWeight = header || heading ? FontWeights.SemiBold : FontWeights.Normal,
-                Margin = literal ? new Thickness(0) : new Thickness(0, heading ? 6 : 0, 0, 4),
-                Foreground = Paint(header || kind is PaperKind.Section or PaperKind.Quote ? "#493CBB" : Ink),
-                LineHeight = heading ? 32 : 21
-            };
-            if (kind is PaperKind.Quote or PaperKind.Code)
-            {
-                p.Background = Paint(literal ? Light : Tint);
-                p.Padding = new Thickness(10, literal ? 1 : 6, 8, literal ? 1 : 6);
+                int next = visible.IndexOf('\n', cut);
+                cut = next < 0 ? visible.Length : next + 1;
             }
-            if (kind == PaperKind.Rule)
-            {
-                p.BorderBrush = Paint(BorderColor);
-                p.BorderThickness = new Thickness(0, 0, 0, 1);
-                p.LineHeight = 3;
-            }
-            foreach (var span in PaperLayout.Spans(text, literal))
-            {
-                var run = new Run(span.Text);
-                if (span.Strong) run.FontWeight = FontWeights.Bold;
-                if (span.Code) { run.FontFamily = new FontFamily("Consolas, Microsoft YaHei UI"); run.Background = Paint(Light); }
-                p.Inlines.Add(run);
-            }
-            return p;
+            clipped |= cut < visible.Length;
+            visible = visible[..cut];
         }
-        clipped = false;
-        int length = 0, count = 0;
-        foreach (var block in PaperLayout.Read(source))
-        {
-            if (++count > 230 || length >= 16000) { clipped = true; break; }
-            if (block.Cells is { } rows)
-            {
-                var table = new Table { CellSpacing = 0, Margin = new Thickness(0, 7, 0, 12) };
-                for (int c = 0; c < rows[0].Length; c++) table.Columns.Add(new TableColumn());
-                var group = new TableRowGroup();
-                table.RowGroups.Add(group);
-                for (int r = 0; r < rows.Length; r++)
-                {
-                    if (count > 230 || length >= 16000) { clipped = true; break; }
-                    var row = new TableRow();
-                    foreach (string value in rows[r])
-                    {
-                        row.Cells.Add(new TableCell(Line(value, PaperKind.Text, r == 0))
-                        {
-                            BorderBrush = Paint(BorderColor), BorderThickness = new Thickness(.5),
-                            Padding = new Thickness(9, 6, 9, 3), Background = Paint(r == 0 ? Tint : r % 2 == 1 ? White : Light)
-                        });
-                        length += value.Length; count++;
-                    }
-                    group.Rows.Add(row);
-                }
-                doc.Blocks.Add(table);
-                if (clipped) break;
-            }
-            else
-            {
-                int left = Math.Min(16000 - length, block.Text.Length);
-                if (!TextLimits.Boundary(block.Text, left)) left--;
-                doc.Blocks.Add(Line(block.Text[..left], block.Kind));
-                length += left;
-                if (left < block.Text.Length) { clipped = true; break; }
-            }
-        }
-        return new RichTextBox(doc)
-        {
-            Name = "PrintPreview", IsReadOnly = true, IsDocumentEnabled = false,
-            VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Background = Paint(White),
-            BorderBrush = Paint(BorderColor), BorderThickness = new Thickness(1), Padding = new Thickness(12, 8, 12, 10)
-        };
+        var view = ReplyDocument.Create(visible, 14, double.PositiveInfinity);
+        view.Name = "PrintPreview";
+        view.Background = Paint(White);
+        view.BorderBrush = Paint(BorderColor);
+        view.BorderThickness = new Thickness(1);
+        view.Padding = new Thickness(12, 8, 12, 10);
+        return view;
     }
 }

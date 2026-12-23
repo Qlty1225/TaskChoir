@@ -109,7 +109,7 @@ internal static partial class Checks
         Check(PathShown() == location, "new task uses saved working folder");
         Field("共同任务").Text = brief;
         await ui.Press("开始协作");
-        await ui.Press("核对主控与范围");
+        await ui.Press("调整范围"); await ui.Press("核对主控与范围");
         Check(ui.Text("确认主控协作") && Walk<TextBlock>(shell).Any(t=>t.Text==location && t.IsEnabled), "coordinator planning uses the same project folder");
         await ui.Press("取消"); await ui.Press("取消");
         await ui.Press("偏好设置");

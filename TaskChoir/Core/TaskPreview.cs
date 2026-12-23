@@ -49,6 +49,7 @@ internal sealed record TaskPreview(Session Run, Agent[] Recipients)
     internal static bool WarnAboutContent(Session r, IEnumerable<Part> steps,
         List<(Part Part, string Text)> inputs, bool filePlanning = false) =>
         SensitiveText.Detected(r.Text) || steps.Any(p => SensitiveText.Detected(p.Role)) ||
+        r.Repair is { } fix && SensitiveText.Detected(fix.Previous) ||
         filePlanning && r.Project!.Team.Skip(1).Any(m => SensitiveText.Detected(m.Name)) ||
         r.Project?.Led == true && inputs.Any(p => SensitiveText.Detected(p.Part.Role)) ||
         r.Project is { } project && project.Files.Any(f => SensitiveText.Detected(f.Text) || SensitiveText.Detected(f.Path)) ||

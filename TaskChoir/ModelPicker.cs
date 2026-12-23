@@ -15,6 +15,39 @@ internal sealed partial class Workbench
 
     private static string ModelName(Agent a) => a.Model.Length == 0 ? T("客户端默认", "Client default") : a.Model;
 
+    // Only label a reported DSH route. Never synthesize IDs or assume
+    // that one route has access because another route is configured.
+    private static (string Route, string Model) HarnessId(string id)
+    {
+        if (id.Length is >= 5 and <= 160 && id[0] == '[')
+        {
+            try
+            {
+                var pair = System.Text.Json.JsonSerializer.Deserialize<string[]>(id);
+                if (pair is ["deepseek-account" or "deepseek-official", { Length: > 0 }] &&
+                    !pair[1].Any(char.IsControl)) return (pair[0], pair[1]);
+            }
+            catch (System.Text.Json.JsonException) { }
+        }
+        return ("", "");
+    }
+
+    internal static string HarnessSource(string id) => HarnessId(id).Route switch
+    {
+        "deepseek-account" => T("登录账户 · deepseek-account", "Signed-in account · deepseek-account"),
+        "deepseek-official" => T("API 密钥 · deepseek-official", "API key · deepseek-official"),
+        _ => ""
+    };
+
+    private static string ShortModelName(Agent a)
+    {
+        if (a.Kind != Adapter.DeepSeekHarness) return ModelName(a);
+        var (route, model) = HarnessId(a.Model);
+        if (route.Length == 0) return ModelName(a);
+        string source = route == "deepseek-account" ? T("登录账户", "Account") : T("API 密钥", "API key");
+        return source + " · " + (model == "deepseek-flash" ? "Flash" : model);
+    }
+
     internal static string RequestLabel(Agent a) => ModelName(a) + "   ·   " +
         T("推理 ", "Effort ") + ModelOptions.Label(a.Effort) + (a.Effort.Length > 0 ? $" ({a.Effort})" : "");
 
@@ -79,7 +112,7 @@ internal sealed partial class Workbench
         {
             string id = input.Text.Trim();
             var entry = directory.FirstOrDefault(m => m.Id == id);
-            var choices = entry?.Levels ?? ModelOptions.Levels(a.Kind, id);
+            var choices = ModelOptions.Choices(a.Kind, id, entry);
             bool supported = choices.Count > 0;
             if (values.Length == 0 || !values.Skip(1).SequenceEqual(choices))
             {
@@ -87,8 +120,10 @@ internal sealed partial class Workbench
                 int index = Array.IndexOf(values, selected);
                 strength.ItemsSource = values.Select(v => v.Length == 0 || !Zh ? ModelOptions.Label(v) :
                     ModelOptions.Label(v) + "   ·   " + v).ToArray();
-                strength.SelectedIndex = Math.Max(0, index);
-                selected = values[strength.SelectedIndex];
+                // A stale Harness level needs an explicit choice. Loading a
+                // matching directory can make the original selection valid.
+                strength.SelectedIndex = a.Kind == Adapter.DeepSeekHarness && supported ? index : Math.Max(0, index);
+                if (strength.SelectedIndex >= 0) selected = values[strength.SelectedIndex];
             }
             strength.IsEnabled = supported;
             note.Text = entry?.Levels != null
@@ -104,11 +139,79 @@ internal sealed partial class Workbench
                     "An explicit level must be offered and confirmed by the ACP session before the brief is sent.")
                 : T("跟随默认时不传推理参数。可用档位取决于具体模型和客户端版本，较高档位可能更慢或更贵。",
                     "Default omits effort. Support depends on the model and client version. Higher effort may take more time or cost more.");
+            if (a.Kind == Adapter.DeepSeekHarness)
+            {
+                if (entry?.Levels == null)
+                    note.Text = T("显示 Harness 常用档位。可读取客户端型号，查看此型号实际支持的档位。",
+                        "Common Harness levels are shown. List client models to check this model’s available levels.");
+                if (id == a.Model && a.Effort.Length > 0 && !choices.Contains(a.Effort))
+                    note.Text += T($" 当前配置的 {a.Effort} 不在列表中，请重新选择。",
+                        $" The saved level {a.Effort} is missing. Choose a new level.");
+                string source = HarnessSource(id);
+                note.Text += "\n" + (source.Length > 0 ? source :
+                    T("请读取客户端型号，核对登录账户与 API 密钥对应的型号。", "List client models to check account and API-key options."));
+            }
         }
         input.TextChanged += (_, _) => Refresh();
         Refresh();
         if (compact) strength.ToolTip = note;
-        return (compact ? strength : Col(Labeled(label, strength), Space(6), note), () => selected, items => { directory = items; Refresh(); });
+        UIElement Field()
+        {
+            if (compact) return strength;
+            var panel = Col(Labeled(label, strength), Space(6), note);
+            if (a.Kind != Adapter.DeepSeekHarness) return panel;
+            var example = Btn(T("填入登录账户示例 · Flash / 低", "Fill account example · Flash / low"), () =>
+            {
+                const string account = """["deepseek-account","deepseek-flash"]""";
+                var listed = directory.FirstOrDefault(m => m.Id == account);
+                if (listed?.Levels != null && !listed.Levels.Contains("low"))
+                {
+                    note.Text = T("本次查询未返回该示例的低档位，请按列表选择。", "Low is unavailable for this example in the current listing.");
+                    return;
+                }
+                input.Text = account;
+                strength.SelectedIndex = Array.IndexOf(values, "low");
+            }, style: "link", small: true);
+            example.ToolTip = T("只填入示例，不会调用客户端。以你的客户端列表和账户权限为准。",
+                "Fill these fields without starting the client. Check availability in your client.");
+            example.HorizontalAlignment = HorizontalAlignment.Left;
+            panel.Children.Add(example);
+            return panel;
+        }
+        string Read() => strength.SelectedIndex >= 0 ? selected : throw new InvalidOperationException(
+            T($"请为「{a.Label}」重新选择推理强度，也可以选择跟随默认。",
+                $"Choose an available effort level or the default for {a.Label}."));
+        return (Field(), Read, items => { directory = items; Refresh(); });
+    }
+
+    private IEnumerable<(Agent Member, string Problem)> DraftLevelIssues(IEnumerable<string>? requested = null)
+    {
+        var ids = requested ?? draft.Seats.Select(s => s.AgentId);
+        if (requested == null && !ManagedDraft && draft.Lead != "") ids = ids.Append(draft.Lead);
+        foreach (string id in ids.Distinct())
+        {
+            if (!byId.TryGetValue(id, out var original)) continue;
+            var agent = DraftAgent(original);
+            if (agent.Effort.Length == 0) continue;
+            var entry = draft.CheckedModels.TryGetValue(id, out var checkedModel) &&
+                checkedModel.Folder == draft.Folder && checkedModel.Entry.Id == agent.Model ? checkedModel.Entry : null;
+            if (entry?.Levels == null && agent.Kind != Adapter.DeepSeekHarness) continue;
+            var levels = ModelOptions.Choices(agent.Kind, agent.Model, entry);
+            if (levels.Contains(agent.Effort)) continue;
+            string list = string.Join(" / ", levels.Prepend(ModelOptions.Label("")));
+            yield return (original, T($"{agent.Label} 的推理强度 {agent.Effort} 不在当前列表中。请选择 {list}，或重新读取型号。",
+                $"{agent.Label} does not list {agent.Effort} effort. Choose {list} or refresh the model list."));
+        }
+    }
+
+    private bool CheckDraftLevels(IEnumerable<string>? requested = null)
+    {
+        foreach (var (member, problem) in DraftLevelIssues(requested))
+        {
+            TuneModel(member, problem);
+            return false;
+        }
+        return true;
     }
 
     private void TuneTeam(bool defaults = false)
@@ -190,7 +293,7 @@ internal sealed partial class Workbench
         return tune;
     }
 
-    private void TuneModel(Agent original)
+    private void TuneModel(Agent original, string? problem = null)
     {
         var current = DraftAgent(original);
         var model = Input(current.Model, T("模型 ID", "Model ID"), 160);
@@ -218,6 +321,11 @@ internal sealed partial class Workbench
                 "A task choice covers all steps by this member, including planning, review and synthesis. A new task uses the saved default."), 12.5, Muted, false, true),
             Space(5), Txt(T("可在「成员与连接」中编辑常用型号。手动选择不会发起调用。",
                 "Edit saved IDs in Connections. Manual selection sends no request."), 12, Muted, false, true));
+        if (problem != null)
+        {
+            panel.Children.Insert(0, Space(10));
+            panel.Children.Insert(0, Box(Txt(problem, 13.5, Red, true, true), "#FFF1F2", 10, 12, Clear));
+        }
         void Finish()
         {
             draft.OriginalPair = null;

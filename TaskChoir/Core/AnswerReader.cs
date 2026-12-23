@@ -21,7 +21,9 @@ internal sealed record AnswerReader(AnswerSection[] Items)
     {
         if (run.Probe || run.InQueue || run.Comparison != null && UserFeedback.BallotFor(run) is not { State: not Preference.Pending }) return null;
         var sections = run.Parts.Where(p => p.Status == Step.Done && !string.IsNullOrWhiteSpace(p.Answer))
-            .OrderBy(p => p.Phase == Phase.Synthesis ? 0 : p.Phase is Phase.Work or Phase.Refinement ? 1 : 2)
+            .OrderBy(p => p.Phase == Phase.Synthesis ? 0 :
+                run.Flow == Flow.Relay && run.Coordinator == null && run.Project == null && p == run.Parts[^1] ? 1 :
+                p.Phase is Phase.Work or Phase.Refinement ? 2 : 3)
             .Select(p => new AnswerSection(p, p.Answer, TextLimits.Pages(p.Answer).ToArray())).ToArray();
         return sections.Length == 0 ? null : new(sections);
     }

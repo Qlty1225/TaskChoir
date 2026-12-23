@@ -154,10 +154,6 @@ internal static partial class Checks
             "preflight shows each selected model and level without a network call");
         await ui.Press("取消");
         await ui.Press("开始协作");
-        var automatic = Walk<CheckBox>(shell).Single(b => b.Name == "CoordinatorAutomatic");
-        automatic.IsChecked = true;
-        automatic.RaiseEvent(new RoutedEventArgs(CheckBox.ClickEvent));
-        await ui.Press("核对主控与范围");
         Check(ui.Text("请求模型 planner-v3") && ui.Text("推理 中 (medium)") && ui.Text("请求模型 small-2") &&
             ui.Text("推理 低 (low)") && ui.Text("推理 高 (high)") && fake.Calls.IsEmpty, "automatic dispatch shows all three choices before consent");
         await ui.Shot("model-confirm-zh", 1200, 840);

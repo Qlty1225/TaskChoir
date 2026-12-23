@@ -63,7 +63,10 @@ internal sealed record DeskProposal(Agent Receiver, string Folder, string Questi
             if (output.ImagePng is { } bytes) artwork = NativeImage.Open(bytes);
             artwork ??= AgentArtwork.Parse(answer)?.TryDraw();
             if (artwork != null)
-                answer = Chinese ? "成员已返回图片。" : "Image received from agent.";
+            {
+                answer = AgentArtwork.Caption(answer);
+                if (answer.Length == 0) answer = Chinese ? "成员已返回图片。" : "Image received from agent.";
+            }
             else if (answer.Contains("<svg", StringComparison.OrdinalIgnoreCase) ||
                 answer.Contains("data:image/", StringComparison.OrdinalIgnoreCase))
                 throw new InvalidDataException(T("图片无法显示，请要求成员返回完整的基础 SVG 或内嵌 PNG。", "Cannot display this image. Ask for basic inline SVG or embedded PNG."));

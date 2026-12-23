@@ -7,7 +7,7 @@ namespace TaskChoir;
 internal enum SessionOutcome
 {
     General, Assign, Continue, Unchecked, Accepted, Rejected, TakeOver, Recovery, Interrupted, NotSent, Applied, Restored,
-    ImageReady, ImageMissing
+    ImageReady, ImageMissing, ImagePartial
 }
 
 internal enum HistoryFilter { All, Action, Rejected, Passed, Applied, Restored }
@@ -18,7 +18,8 @@ internal readonly record struct SessionStatus(Step? StepStatus, SessionOutcome O
     {
         HistoryFilter.All => true,
         HistoryFilter.Action => StepStatus == Step.Waiting || Outcome is SessionOutcome.Assign or SessionOutcome.Continue or
-            SessionOutcome.Unchecked or SessionOutcome.TakeOver or SessionOutcome.Recovery or SessionOutcome.Interrupted or SessionOutcome.NotSent or SessionOutcome.ImageMissing,
+            SessionOutcome.Unchecked or SessionOutcome.TakeOver or SessionOutcome.Recovery or SessionOutcome.Interrupted or
+            SessionOutcome.NotSent or SessionOutcome.ImageMissing or SessionOutcome.ImagePartial,
         HistoryFilter.Rejected => Outcome == SessionOutcome.Rejected,
         HistoryFilter.Passed => Outcome is SessionOutcome.Accepted or SessionOutcome.Applied or SessionOutcome.Restored,
         HistoryFilter.Applied => Outcome == SessionOutcome.Applied,
@@ -40,11 +41,13 @@ internal readonly record struct SessionStatus(Step? StepStatus, SessionOutcome O
             if (run.Parts.Any(p => ProjectRun.NeedsCheck(run, p))) return new(null, SessionOutcome.Unchecked);
             return run.Done ? new(Step.Done, SessionOutcome.Accepted) : new(null, SessionOutcome.Rejected);
         }
-        if (run.Done && run.ImageRequested && !run.Probe && run.Comparison == null)
+        if (run.Done && run.ImageRequested && !run.Probe &&
+            (run.Comparison == null || UserFeedback.BallotFor(run) is { State: not Preference.Pending }))
         {
-            bool ready = run.Parts.Any(p => AgentArtwork.ExpectsImage(run, p) &&
-                (p.ImagePng != null || AgentArtwork.Parse(p.Answer) != null));
-            return ready ? new(Step.Done, SessionOutcome.ImageReady) : new(null, SessionOutcome.ImageMissing);
+            var (ready, expected) = AgentArtwork.CountImages(run);
+            if (ready == 0) return new(null, SessionOutcome.ImageMissing);
+            if (ready < expected) return new(null, SessionOutcome.ImagePartial);
+            return new(Step.Done, SessionOutcome.ImageReady);
         }
         if (run.Done) return new(Step.Done);
         if (run.Coordinator != null && run.Parts.All(p => p.Status == Step.Done))
@@ -63,6 +66,7 @@ internal readonly record struct SessionStatus(Step? StepStatus, SessionOutcome O
         SessionOutcome.Assign => T("待分工", "Needs assignments"),
         SessionOutcome.ImageMissing => T("未收到可用图片", "Image missing"),
         SessionOutcome.ImageReady => T("图片可预览", "Image ready"),
+        SessionOutcome.ImagePartial => T("部分图片待补", "Some images missing"),
         SessionOutcome.Continue => T("待继续", "Ready to continue"),
         SessionOutcome.Unchecked => T("待验收", "Not verified"),
         SessionOutcome.Accepted => T("有通过方案", "Pass available"),

@@ -167,11 +167,13 @@ internal static class ApiAdapter
         var model = root.Text("model");
         root.TryGetProperty("usage", out var usage);
         byte[]? image = null;
-        Output Answer(string text, bool chat = false)
+        Output Answer(string text, bool chat = false, bool finalAssistant = true)
         {
-            // Some gateways repeat the attachment as a Markdown data URI.
-            if (imageRequested && text.Contains("data:image/", StringComparison.OrdinalIgnoreCase) &&
-                text.Contains(";base64,", StringComparison.OrdinalIgnoreCase)) text = "";
+            if (imageRequested && InlineArtwork.ContainsData(text))
+            {
+                if (!finalAssistant) throw Incomplete();
+                text = InlineArtwork.Extract(text, ref image);
+            }
             if (image != null && string.IsNullOrWhiteSpace(text)) text = T("成员已返回图片。", "Image received from agent.");
             if (string.IsNullOrWhiteSpace(text)) throw Incomplete();
             return new Output(text, model, usage.CountOf(chat ? "prompt_tokens" : "input_tokens"),
@@ -185,6 +187,7 @@ internal static class ApiAdapter
             var text = new List<string>();
             foreach (var block in parts.EnumerateArray())
             {
+                if (imageRequested && block.Text("role") is not ("" or "assistant")) continue;
                 if (block.Text("type") == "text") text.Add(block.Text("text"));
                 if (!imageRequested || root.Text("role") != "assistant") continue;
                 if (block.Text("type") is "refusal" or "tool_use") throw Incomplete();
@@ -192,7 +195,7 @@ internal static class ApiAdapter
                     block.TryGetProperty("source", out var source) && source.Text("type") == "base64")
                     image ??= NativeImage.Decode(source.Text("media_type"), source.Text("data"));
             }
-            return Answer(string.Join("\n", text));
+            return Answer(string.Join("\n", text), finalAssistant: root.Text("role") == "assistant");
         }
         if (protocol is Wire.Responses or Wire.AgentApi)
         {
@@ -218,6 +221,7 @@ internal static class ApiAdapter
                     !item.TryGetProperty("content", out var blocks) || blocks.ValueKind != JsonValueKind.Array) throw Incomplete();
                 foreach (var block in blocks.EnumerateArray())
                 {
+                    if (imageRequested && block.Text("role") is not ("" or "assistant")) continue;
                     if (block.Text("type") == "refusal") throw Incomplete();
                     if (block.Text("type") == "output_text") answers.Add(block.Text("text"));
                 }
@@ -232,7 +236,8 @@ internal static class ApiAdapter
         if (choice.ValueKind != JsonValueKind.Object || !choice.TryGetProperty("message", out var answer)) throw Incomplete();
         if (imageRequested && answer.Text("role") is not ("" or "assistant")) throw Incomplete();
         string body = answer.Text("content").TrimStart();
-        if (imageRequested && choice.Text("finish_reason") == "stop" && answer.Text("role") == "assistant")
+        bool finalAssistant = choice.Text("finish_reason") == "stop" && answer.Text("role") == "assistant";
+        if (imageRequested && finalAssistant)
         {
             if (answer.Text("refusal").Length > 0 ||
                 answer.TryGetProperty("tool_calls", out var tools) && tools.ValueKind == JsonValueKind.Array && tools.GetArrayLength() > 0)
@@ -245,6 +250,7 @@ internal static class ApiAdapter
                 var text = new List<string>();
                 foreach (var block in content.EnumerateArray())
                 {
+                    if (block.Text("role") is not ("" or "assistant")) continue;
                     if (block.Text("type") == "refusal") throw Incomplete();
                     if (block.Text("type") == "text") text.Add(block.Text("text"));
                     if (block.Text("type") == "image_url") image ??= InlineImage(block);
@@ -258,7 +264,7 @@ internal static class ApiAdapter
             if (end < 0) throw Incomplete();
             body = body[(end + 8)..].TrimStart();
         }
-        return Answer(body, chat: true);
+        return Answer(body, chat: true, finalAssistant: finalAssistant);
     }
 
     private static byte[]? InlineImage(JsonElement block)
@@ -266,10 +272,7 @@ internal static class ApiAdapter
         if (block.ValueKind != JsonValueKind.Object || block.Text("role") is not ("" or "assistant") ||
             !block.TryGetProperty("image_url", out var image)) return null;
         var url = image.ValueKind == JsonValueKind.String ? image.GetString()! : image.Text("url");
-        const string png = "data:image/png;base64,", jpeg = "data:image/jpeg;base64,";
-        if (url.StartsWith(png, StringComparison.OrdinalIgnoreCase)) return NativeImage.Decode("image/png", url[png.Length..]);
-        if (url.StartsWith(jpeg, StringComparison.OrdinalIgnoreCase)) return NativeImage.Decode("image/jpeg", url[jpeg.Length..]);
-        return null;
+        return InlineArtwork.Decode(url);
     }
 
     internal static string Text(this JsonElement element, string field) =>

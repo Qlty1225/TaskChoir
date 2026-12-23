@@ -61,6 +61,8 @@ internal sealed partial class Workbench
         else if (local && TaskPreview.IncludesHistory(draft.Folder, store.History))
             Item(T("记录目录位于工作目录内，本机客户端可能读到历史答复。", "Local clients may read the history inside this working folder."),
                 T("调整目录", "Review folders"), () => Go(View.Settings), false);
+        foreach (var (member, problem) in DraftLevelIssues())
+            Item(problem, T("调整档位", "Change effort"), () => { CloseDialog(); TuneModel(member, problem); });
         TaskPreview? preview = null;
         if (errors == 0)
         {
@@ -68,7 +70,7 @@ internal sealed partial class Workbench
             {
                 var run = managed
                     ? Director.Create(draft.Text, draft.Folder, draft.Limit, CoordinatorSeats(), draft.Seats[ControllerIndex()].AgentId,
-                        DraftRoster(), draft.Storage, 1, false)
+                        DraftRoster(), draft.Storage, 1, !HoldDelegation)
                     : ManualSession();
                 preview = TaskPreview.For(run, prefs.Agents);
             }
@@ -105,9 +107,12 @@ internal sealed partial class Workbench
                 Metric(draft.Storage.Caption(), T("记录方式", "History mode"))
             ]), Light, 11, 14, Clear));
             body.Children.Add(Space(10));
-            if (managed) body.Children.Add(Txt(T(
-                "主控负责选人和分工。上限含 1 次返工，下一步可调整。仅发规划时只调用主控 1 次。",
-                "The coordinator assigns the work. You can adjust the one-revision limit next. Planning alone uses one call."), 13, Muted, false, true));
+            if (managed) body.Children.Add(Txt(HoldDelegation
+                ? T("本次只向主控发送规划请求。后续执行、复核和汇总将逐步确认。",
+                    "Send one planning request. Later assignments, review and synthesis wait for approval.")
+                : T("授权一次后，主控分工并自动调用成员、复核和汇总。上限含 1 次返工，可在下一步调整。",
+                    "Approve once for assignments, worker calls, review and synthesis. Adjust the one-revision limit on the next screen."),
+                13, Muted, false, true));
             else body.Children.Add(Txt(run.Workflow + "   ·   " + (!preview.HandsOff ? T("各自作答，不转交", "Independent replies") :
                 run.ConfirmHandoffs ? T("每次转交前暂停", "Pause before sharing") : T("自动转交，长答复或敏感内容会暂停", "Automatic sharing pauses for long or sensitive replies")),
                 13, Muted, false, true));

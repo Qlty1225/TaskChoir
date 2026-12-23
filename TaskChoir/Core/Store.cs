@@ -193,7 +193,7 @@ internal sealed class Store
                 step.Latest is { } call && call.AnswerDigest != CallFacts.ReplyDigest(step)) step.ImagePng = null;
             else remaining -= data.Length;
         }
-        if (!ModelChoice.Valid(r) || !ProjectWrite.Valid(r)) throw new InvalidDataException();
+        if (!ModelChoice.Valid(r) || !ImageRepair.Valid(r) || !ProjectWrite.Valid(r)) throw new InvalidDataException();
         if (r.Project != null ? !ProjectRun.Valid(r) : r.Baseline != null || r.Routing != null || r.Parts.Any(p => p.Proof != null || p.Verification != null || p.Judgement != null) ||
             (r.Coordinator != null ? !Director.Valid(r) :
              r.Parts.Any(p => p.Dispatch != null || p.Phase is Phase.Planning or Phase.Refinement))) throw new InvalidDataException();

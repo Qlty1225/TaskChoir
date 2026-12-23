@@ -14,16 +14,25 @@ internal static class WordReport
     // Plain OOXML only. No template, fields, URLs, executables or external parts.
     internal static void Write(Stream stream, string source)
     {
+        var figure = ReplyFigure.Read(source);
         using var zip = new ZipArchive(stream, ZipArchiveMode.Create, leaveOpen: true);
         void FilePart(string part, string value)
         {
             using var writer = new StreamWriter(zip.CreateEntry(part).Open(), Utf8);
             writer.Write(value);
         }
-        FilePart("[Content_Types].xml", """
+        string imageType = "", imageRelation = "";
+        if (figure != null)
+        {
+            imageType = """<Default Extension="png" ContentType="image/png"/>""";
+            imageRelation = """<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/figure.png"/>""";
+            using var image = zip.CreateEntry("word/media/figure.png", CompressionLevel.NoCompression).Open();
+            image.Write(NativeImage.Encode(figure.Image));
+        }
+        FilePart("[Content_Types].xml", $"""
             <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
               <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
-              <Default Extension="xml" ContentType="application/xml"/>
+              <Default Extension="xml" ContentType="application/xml"/>{imageType}
               <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
               <Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>
             </Types>
@@ -33,9 +42,9 @@ internal static class WordReport
               <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>
             </Relationships>
             """);
-        FilePart("word/_rels/document.xml.rels", """
+        FilePart("word/_rels/document.xml.rels", $"""
             <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
-              <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
+              <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>{imageRelation}
             </Relationships>
             """);
         FilePart("word/styles.xml", $"""
@@ -72,7 +81,7 @@ internal static class WordReport
             foreach (var (key, value) in attributes) doc.WriteAttributeString("w", key, W, value);
             End();
         }
-        void Paragraph(PaperKind kind, string value, bool head = false, bool cell = false)
+        void Paragraph(PaperKind kind, string value, bool head = false, bool cell = false, string? align = null)
         {
             Start("p");
             Start("pPr");
@@ -88,6 +97,7 @@ internal static class WordReport
                 Tag("spacing", ("before", "0"), ("after", cell ? "50" : "0"), ("line", "286"), ("lineRule", "auto"));
             if (kind is PaperKind.Quote or PaperKind.Code) Tag("ind", ("left", "170"), ("right", "170"));
             if (kind == PaperKind.Bullet) Tag("ind", ("left", "320"), ("hanging", "320"));
+            if (align is "right" or "center") Tag("jc", ("val", align));
             End();
             foreach (var span in PaperLayout.Spans(value, kind == PaperKind.Code))
             {
@@ -111,7 +121,7 @@ internal static class WordReport
             }
             End();
         }
-        void Table(string[][] rows)
+        void Table(string[][] rows, string[]? align)
         {
             string width = (9380 / rows[0].Length).ToString(CultureInfo.InvariantCulture);
             Start("tbl");
@@ -133,24 +143,34 @@ internal static class WordReport
             {
                 Start("tr");
                 if (r == 0) { Start("trPr"); Tag("tblHeader"); End(); }
-                foreach (var value in rows[r])
+                for (int c = 0; c < rows[r].Length; c++)
                 {
                     Start("tc"); Start("tcPr"); Tag("tcW", ("w", width), ("type", "dxa"));
                     if (r % 2 == 0) Tag("shd", ("val", "clear"), ("fill", r == 0 ? "ECE9FF" : "F8F9FC"));
                     End();
-                    Paragraph(PaperKind.Text, value, r == 0, true);
+                    Paragraph(PaperKind.Text, rows[r][c], r == 0, true, align?[c]);
                     End();
                 }
                 End();
             }
             End();
         }
+        void Content(string text)
+        {
+            foreach (var block in PaperLayout.Read(text))
+                if (block.Cells != null) Table(block.Cells, block.Align);
+                else Paragraph(block.Kind, block.Text);
+        }
         doc.WriteStartDocument();
         Start("document");
         Start("body");
-        foreach (var block in PaperLayout.Read(source))
-            if (block.Cells != null) Table(block.Cells);
-            else Paragraph(block.Kind, block.Text);
+        if (figure == null) Content(source);
+        else
+        {
+            Content(figure.Before);
+            Drawing(doc, figure.Image.PixelWidth, figure.Image.PixelHeight);
+            Content(figure.After);
+        }
         Start("sectPr");
         Tag("pgSz", ("w", "11906"), ("h", "16838"));
         Tag("pgMar", ("top", "1260"), ("right", "1260"), ("bottom", "1260"), ("left", "1260"),
@@ -159,5 +179,38 @@ internal static class WordReport
         End();
         End();
         doc.WriteEndDocument();
+    }
+
+    private static void Drawing(XmlWriter doc, int width, int height)
+    {
+        // 635 EMU per twip. Fit the A4 text area, allowing space for the inline paragraph.
+        double scale = Math.Min(9525d, Math.Min(9380 * 635d / width, 13400 * 635d / height));
+        int cx = (int)Math.Round(width * scale), cy = (int)Math.Round(height * scale);
+        // Fixed DrawingML. Only the locally rendered bitmap's integer extents vary.
+        doc.WriteRaw(FormattableString.Invariant($"""
+            <w:p>
+              <w:pPr><w:spacing w:before="0" w:after="95" w:line="240" w:lineRule="auto"/><w:jc w:val="center"/></w:pPr>
+              <w:r><w:drawing>
+                <wp:inline xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"
+                    xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"
+                    xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"
+                    xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+                  <wp:extent cx="{cx}" cy="{cy}"/>
+                  <wp:docPr id="1" name="TaskChoir figure"/>
+                  <wp:cNvGraphicFramePr><a:graphicFrameLocks noChangeAspect="1"/></wp:cNvGraphicFramePr>
+                  <a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture">
+                    <pic:pic>
+                      <pic:nvPicPr><pic:cNvPr id="1" name="figure.png"/><pic:cNvPicPr/></pic:nvPicPr>
+                      <pic:blipFill><a:blip r:embed="rId2"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill>
+                      <pic:spPr>
+                        <a:xfrm><a:off x="0" y="0"/><a:ext cx="{cx}" cy="{cy}"/></a:xfrm>
+                        <a:prstGeom prst="rect"><a:avLst/></a:prstGeom>
+                      </pic:spPr>
+                    </pic:pic>
+                  </a:graphicData></a:graphic>
+                </wp:inline>
+              </w:drawing></w:r>
+            </w:p>
+            """));
     }
 }

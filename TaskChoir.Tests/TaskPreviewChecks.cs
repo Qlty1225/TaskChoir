@@ -81,7 +81,7 @@ internal static partial class Checks
         const string goal = "核对三件商品的报价，确认满百免邮后应付金额，逐项列出计算依据。";
         Brief().Text = goal;
         await ui.Press("检查任务"); await ui.Shot("preflight-zh", 1200, 860);
-        Check(ui.Text("最多 6 次") && ui.Text("本机检查 · 未发送") && ui.Text("仅发规划时只调用主控 1 次") &&
+        Check(ui.Text("最多 6 次") && ui.Text("本机检查 · 未发送") && ui.Text("主控分工并自动调用成员、复核和汇总") && ui.Text("上限含 1 次返工") &&
             ui.Text("planner") && ui.Text("推理 低 (low)") && ui.Text("推理 高 (high)") &&
             ui.Text("模型接口 · 不使用本地目录") && Visible("调整模型与推理") && runner.Calls.IsEmpty,
             "coordinator overview presents call bounds, candidate effort and no local-folder requirement before contact");
@@ -99,8 +99,14 @@ internal static partial class Checks
         Check(ui.Text("planner-2") && !ui.Text("planner   ·") && prefs.Agents[0].Model == "planner" && runner.Calls.IsEmpty,
             "the review view can edit this task's models without changing defaults");
         await ui.Press("核对主控");
-        Check(Control<CheckBox>("CoordinatorAutomatic").IsChecked == false && runner.Calls.IsEmpty,
-            "local review hands off to explicit coordinator consent with automatic dispatch off");
+        Check(Visible("授权本次自动执行") && runner.Calls.IsEmpty, "local review cannot grant consent");
+        await ui.Press("调整范围");
+        var dispatch = Control<CheckBox>("CoordinatorAutomatic");
+        Check(dispatch.IsChecked == true && runner.Calls.IsEmpty,
+            "the optional scope editor starts with the proposed automatic workflow");
+        dispatch.IsChecked = false;
+        dispatch.RaiseEvent(new RoutedEventArgs(CheckBox.ClickEvent));
+        await ui.Layout();
         await ui.Press("核对主控与范围");
         string frozen = await Read();
         Check(frozen == plan && ui.Text("请求模型 planner-2") && runner.Calls.IsEmpty,
@@ -141,8 +147,8 @@ internal static partial class Checks
         Brief().Text = "API_KEY=" + Guid.NewGuid().ToString("N");
         await ui.Press("检查任务");
         Check(ui.Text("疑似含有凭据") && manual.Calls.Count == 4, "likely credentials trigger a local warning before recipient review");
-        await ui.Press("核对主控"); await ui.Press("核对主控与范围");
-        Check(!Visible("仅发送规划") && Control<CheckBox>("SensitiveAcknowledged").IsChecked == false && manual.Calls.Count == 4,
+        await ui.Press("核对主控"); await ui.Press("调整范围"); await ui.Press("核对主控与范围");
+        Check(!Visible("授权本次自动执行") && !Visible("仅发送规划") && Control<CheckBox>("SensitiveAcknowledged").IsChecked == false && manual.Calls.Count == 4,
             "a local warning grants no consent for sharing sensitive text");
         await Dismiss(); await Dismiss();
         Brief().Text = string.Concat(Enumerable.Repeat("检查段落😀", 6000));

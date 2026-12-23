@@ -100,9 +100,9 @@ internal sealed partial class Workbench
             else if (voting)
             {
                 card.Children.Add(Space(12));
-                card.Children.Add(PagedText(part.Answer, 14, 330));
+                card.Children.Add(PagedText(part.Answer, 14, 330, format: true));
                 card.Children.Add(Space(8));
-                card.Children.Add(Btn(T("展开答复", "Expand"), () => Modal(label, PagedText(part.Answer, 14, 450),
+                card.Children.Add(Btn(T("展开答复", "Expand"), () => Modal(label, PagedText(part.Answer, 14, 450, format: true),
                     Buttons(Btn(T("关闭", "Close"), CancelDialog)), 710), "\uE8A7", "link", true));
             }
             if (part.Status == Step.Running)

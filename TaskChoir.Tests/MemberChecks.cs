@@ -65,11 +65,8 @@ internal static partial class Checks
         Brief().Text = "核对商品小计与运费，按满百免邮规则计算应付金额。";
         await ui.Press("团队预设"); await ui.Press("载入团队");
         await ui.Press("开始协作");
-        var auto = Walk<CheckBox>(shell).Single(b => b.Name == "CoordinatorAutomatic");
-        Check(auto.IsChecked == false, "a restarted team still asks before full dispatch");
-        auto.IsChecked = true;
-        auto.RaiseEvent(new System.Windows.RoutedEventArgs(CheckBox.ClickEvent));
-        await ui.Press("核对主控与范围");
+        Check(ui.Buttons().Any(b => AutomationProperties.GetName(b) == "授权本次自动执行") && fake.Calls.IsEmpty,
+            "a restarted team requires explicit approval before full dispatch");
         Check(ui.Text("请求模型 planner") && ui.Text("推理 中 (medium)") && ui.Text("请求模型 calculator") &&
             ui.Text("推理 低 (low)") && ui.Text("请求模型 delivery") && ui.Text("推理 高 (high)") && fake.Calls.IsEmpty,
             "confirmation reflects the restored team models without making any calls");
@@ -226,7 +223,7 @@ internal static partial class Checks
         Check(Brief().Text == "任务甲，保留新目标。" && Selector("DraftCoordinator").SelectedIndex == 1 &&
             ui.Text("planner-team") && ui.Text("本次 · 中") && ui.Text(ExampleFolder("Orders")), "load restores planner and levels while keeping the current goal and directory");
         await ui.Press("开始协作");
-        Check(Walk<CheckBox>(shell).Single(t => t.Name == "CoordinatorAutomatic").IsChecked == false && fake.Calls.IsEmpty,
+        Check(ui.Buttons().Any(b => AutomationProperties.GetName(b) == "授权本次自动执行") && fake.Calls.IsEmpty,
             "presets never authorize automatic dispatch");
         await ui.Press("取消"); await ui.Press("保存团队");
         Input("TeamName").Text = "报价复核 2";

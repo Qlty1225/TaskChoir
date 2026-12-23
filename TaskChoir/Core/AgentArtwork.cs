@@ -46,6 +46,12 @@ internal sealed class AgentArtwork
          !run.Parts.Any(p => p.Phase == Phase.Synthesis) &&
          (run.Flow != Flow.Relay || part == run.Parts.LastOrDefault(p => p.Phase == Phase.Work)));
 
+    internal static (int Ready, int Expected) CountImages(Session run)
+    {
+        var expected = run.Parts.Where(p => ExpectsImage(run, p)).ToArray();
+        return (expected.Count(p => p.Status == Step.Done && (p.ImagePng != null || Parse(p.Answer) != null)), expected.Length);
+    }
+
     internal static string Instruction(Session run, Part part)
     {
         if (!run.ImageRequested) return "";
@@ -65,6 +71,28 @@ internal sealed class AgentArtwork
         return chinese ?
             "\n图片交付要求：请直接设计并绘制完整成图。若能随答复直接返回内嵌 PNG 或 JPEG，可以直接交图。否则在答复中给出一个内联 SVG，不要只给方案、代码教程、链接或文件路径。使用 <svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 1200 900\">，高度可调整。只用 rect、circle、ellipse、line、path、text 和 g，坐标用数字，颜色用 #RRGGBB，字号用 font-size，文字用独立 text，手动换行。不要用 style、transform、脚本、引用、外链、渐变或图片。注意留白、对比、文字不重叠。数据图注明口径和依据，预测标明估计，不编造事实。无法可靠作图时说明缺口。" :
             "\nDesign and draw the finished image yourself. If your reply supports an embedded PNG or JPEG, return it directly. Otherwise include one inline SVG. A plan, path, link or tutorial is insufficient. Use <svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 1200 900\"> with adjustable height. Only rect, circle, ellipse, line, path, text and g. Numeric coordinates, #RRGGBB colors, font-size and separate text elements for lines. No styles, transforms, scripts, references, gradients or images. Avoid overlap. Label estimates, methods and sources. Explain missing evidence instead of inventing facts.";
+    }
+
+    // For display and narration, keep the notes outside a supported drawing.
+    // The task still owns the complete original text for export and audit.
+    internal static string Caption(string reply)
+    {
+        if (InlineArtwork.ContainsData(reply)) return "";
+        int start = reply.IndexOf("<svg", StringComparison.OrdinalIgnoreCase);
+        if (start < 0) return reply.Trim();
+        int end = reply.IndexOf("</svg>", start, StringComparison.OrdinalIgnoreCase);
+        if (end < 0) return "";
+        var before = reply[..start].TrimEnd();
+        var after = reply[(end + 6)..].TrimStart();
+        if (after.Contains("<svg", StringComparison.OrdinalIgnoreCase)) return "";
+        foreach (var fence in new[] { "```svg", "```xml", "```html", "```" })
+        {
+            if (!before.EndsWith(fence, StringComparison.OrdinalIgnoreCase)) continue;
+            before = before[..^fence.Length].TrimEnd();
+            if (after.StartsWith("```", StringComparison.Ordinal)) after = after[3..].TrimStart();
+            break;
+        }
+        return (before + "\n" + after).Trim();
     }
 
     internal static AgentArtwork? Parse(string reply)
@@ -101,8 +129,13 @@ internal sealed class AgentArtwork
             if (root.Name.LocalName != "svg" || root.Name.NamespaceName is not ("" or svg) ||
                 root.Descendants().Any(n => n.Name.Namespace != root.Name.Namespace)) return null;
             // Inline HTML SVG often omits xmlns. Standalone SVG files need it.
-            if (root.Name.Namespace == XNamespace.None)
-                foreach (var n in root.DescendantsAndSelf()) n.Name = XName.Get(n.Name.LocalName, svg);
+            foreach (var node in root.DescendantsAndSelf())
+            {
+                if (node.Name.Namespace == XNamespace.None) node.Name = XName.Get(node.Name.LocalName, svg);
+                if (node.Attribute("style") is { } style) FlattenStyle(node, style);
+                foreach (var paint in node.Attributes().Where(a => a.Name.LocalName is "fill" or "stroke"))
+                    if (paint.Value.Contains('(')) paint.Value = StyleValue(paint.Name.LocalName, paint.Value.Trim());
+            }
             var image = new AgentArtwork(root);
             return image.visible ? image : null;
         }
@@ -111,6 +144,65 @@ internal sealed class AgentArtwork
     }
 
     private bool visible;
+
+    // Normalize the small subset used by the renderer before the preview and
+    // standalone export diverge. Never retain CSS, evaluate expressions or
+    // allow a declaration to mask a disallowed presentation attribute.
+    private static void FlattenStyle(XElement node, XAttribute style)
+    {
+        if (style.Value.Length > 1024) throw new InvalidDataException();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (string declaration in style.Value.Split(';', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
+        {
+            int split = declaration.IndexOf(':');
+            if (split <= 0) throw new InvalidDataException();
+            string name = declaration[..split].Trim().ToLowerInvariant();
+            if (!seen.Add(name)) throw new InvalidDataException();
+            string value = StyleValue(name, declaration[(split + 1)..].Trim());
+            if (node.Attribute(name) is { } existing) StyleValue(name, existing.Value.Trim());
+            node.SetAttributeValue(name, value);
+        }
+        style.Remove();
+        if (node.Attributes().Count() > 40) throw new InvalidDataException();
+    }
+
+    private static string StyleValue(string name, string value)
+    {
+        if (value.Length is 0 or > 160) throw new InvalidDataException();
+        if (name == "font-family" && value.All(c => char.IsLetterOrDigit(c) || c is ' ' or '-' or ',' or '\'' or '"'))
+            return value;
+        value = value.ToLowerInvariant();
+        if (name is "fill" or "stroke")
+        {
+            bool alpha = value.StartsWith("rgba(", StringComparison.Ordinal);
+            if (alpha || value.StartsWith("rgb(", StringComparison.Ordinal))
+            {
+                if (!value.EndsWith(')')) throw new InvalidDataException();
+                string[] channels = value[(alpha ? 5 : 4)..^1].Split(',', StringSplitOptions.TrimEntries);
+                if (channels.Length != (alpha ? 4 : 3)) throw new InvalidDataException();
+                byte Channel(int index) => byte.Parse(channels[index], NumberStyles.None, CultureInfo.InvariantCulture);
+                string rgb = $"#{Channel(0):X2}{Channel(1):X2}{Channel(2):X2}";
+                if (!alpha) return rgb;
+                if (channels[3].Contains("px", StringComparison.Ordinal)) throw new InvalidDataException();
+                return rgb + ((byte)Math.Round(255 * Opacity(channels[3]))).ToString("X2", CultureInfo.InvariantCulture);
+            }
+            _ = Ink(value, 1);
+            return value;
+        }
+        bool valid = name switch
+        {
+            "font-size" => Number(value) is >= 1 and <= 512,
+            "stroke-width" => Number(value) is >= 0 and <= 256,
+            "font-weight" => value is "normal" or "bold" or "100" or "200" or "300" or "400" or "500" or "600" or "700" or "800" or "900",
+            "text-anchor" => value is "start" or "middle" or "end",
+            "stroke-linecap" => value is "butt" or "round" or "square",
+            "stroke-linejoin" => value is "miter" or "round" or "bevel",
+            "opacity" or "fill-opacity" or "stroke-opacity" =>
+                !value.Contains("px", StringComparison.Ordinal) && Opacity(value) is >= 0 and <= 1,
+            _ => false
+        };
+        return valid ? value : throw new InvalidDataException();
+    }
 
     private static double Number(string value)
     {

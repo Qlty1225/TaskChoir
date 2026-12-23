@@ -8,8 +8,8 @@
   <strong>在 Windows 上把一个目标交给多个 AI Agent，随时查看进度、补充要求或接管。</strong>
 </p>
 <p align="center">
-  <a href="https://github.com/Qlty1225/TaskChoir/releases/download/v1.0.1/TaskChoir-1.0.1-win-x64.zip"><strong>下载 v1.0.1 · Windows x64</strong></a>
-  · <a href="https://github.com/Qlty1225/TaskChoir/releases/tag/v1.0.1">发布说明</a>
+  <a href="https://github.com/Qlty1225/TaskChoir/releases/download/v1.0.5/TaskChoir-1.0.5-win-x64.zip"><strong>下载 v1.0.5 · Windows x64</strong></a>
+  · <a href="https://github.com/Qlty1225/TaskChoir/releases/tag/v1.0.5">发布说明</a>
   · <a href="README.zh-CN.md">中文指南</a>
   · <a href="README.en.md">English</a>
   · <a href="docs/connections.md">接入指南</a>
@@ -18,7 +18,9 @@
 
 把 Codex、Claude Code、支持 ACP 的客户端、云端 API 和本地模型放在同一张协作台上。写一次任务说明，选出参与成员。主控负责拆解、分派和复核，你可以在发送前核对每个人会收到什么。
 
-**v1.0.1 新增图片交付**　输入「对比四家门店的季度销量，画一张排名图」，附上销量数据，就可以在任务详情放大和保存 Agent 返回的图片。[查看示例与支持格式](README.zh-CN.md#让-agent-直接出图)
+**v1.0.5 · 主控自动分派**　选好团队，点「开始协作 → 授权本次自动执行」。主控按目标分工，工作台直接调用对应成员，主控复核后汇总。需要逐步查看时，取消「分工后自动执行、复核与汇总」。[主控协作](README.zh-CN.md#交给主控) · [Coordinator](README.en.md#coordinator)
+
+**从目标到交付**　可以让 Agent 画销量排名图，在任务里放大、修改或补图。文字答复支持按表格、标题和列表阅读，也能导出图文报告。使用 DeepSeek Harness 时，发送前可以核对账户通道和推理档位。[生成图片](README.zh-CN.md#让-agent-直接出图) · [排版与失败恢复](README.zh-CN.md#排版阅读与失败恢复) · [更新记录](CHANGELOG.md)
 
 ![用三位示例成员核对免邮订单，右侧分别设置模型和推理强度](docs/workspace-goal-zh.png)
 
@@ -26,17 +28,17 @@
 
 ## 安装方法
 
-1. 下载 [Windows x64 压缩包](https://github.com/Qlty1225/TaskChoir/releases/download/v1.0.1/TaskChoir-1.0.1-win-x64.zip)，解压，打开其中的 `TaskChoir.exe`。包内含 .NET 运行时。
+1. 下载 [Windows x64 压缩包](https://github.com/Qlty1225/TaskChoir/releases/download/v1.0.5/TaskChoir-1.0.5-win-x64.zip)，解压，打开其中的 `TaskChoir.exe`。包内含 .NET 运行时。
 2. 想先试用，点右上角 **本地示例 → 运行本地示例**。内置示例无需账号、密钥或网络。把 `pageSize` 从 20 改成 10，再看两页之间的重复记录如何从 19 条变成 9 条。
 3. 要接入自己的 Agent，打开 **成员与连接 → 添加成员**，选择已安装的程序或配置 API。回到协作台，勾选成员，填写目标，确认发送范围。
 
 <details>
 <summary>校验下载文件</summary>
 
-Windows 程序尚未数字签名。可在下载目录打开 PowerShell，运行下列命令，将结果与同一版本的 [SHA-256 校验文件](https://github.com/Qlty1225/TaskChoir/releases/download/v1.0.1/TaskChoir-1.0.1-win-x64.zip.sha256) 对照。
+Windows 程序尚未数字签名。可在下载目录打开 PowerShell，运行下列命令，将结果与同一版本的 [SHA-256 校验文件](https://github.com/Qlty1225/TaskChoir/releases/download/v1.0.5/TaskChoir-1.0.5-win-x64.zip.sha256) 对照。
 
 ```powershell
-Get-FileHash -Algorithm SHA256 .\TaskChoir-1.0.1-win-x64.zip
+Get-FileHash -Algorithm SHA256 .\TaskChoir-1.0.5-win-x64.zip
 ```
 
 </details>
@@ -49,7 +51,7 @@ Get-FileHash -Algorithm SHA256 .\TaskChoir-1.0.1-win-x64.zip
 
 | 你做什么 | 这个订单示例里发生了什么 |
 | --- | --- |
-| 写下目标，点 **交给主控** | 确认收件人、调用上限和是否自动转交。也可只发规划请求，先看计划。 |
+| 写下目标，点 **开始协作** 或 **交给主控** | 查看主控、候选成员和调用上限。授权本次自动执行后，常规转交无需再次确认。 |
 | 核对分工 | 主控安排一位成员算小计，另一位根据小计判断运费。 |
 | 点 **接管并补充** | 当前已发请求继续。可以只给运费步骤补一句“核对免邮门槛，标明金额单位”。保存后仍需确认转交。 |
 | 查看结果 | 模拟首稿多算了 6 元运费。主控复核后安排一次返工，汇总得到 **3 × 40 + 0 = 120 元**。 |

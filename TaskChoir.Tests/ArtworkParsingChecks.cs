@@ -60,7 +60,7 @@ internal static partial class Checks
             Check(AgentArtwork.Parse(Wrap(blank)) == null, "no artwork for invisible content " + blank);
 
         foreach (string invalid in new[] { "<?instruction test?>", "<g xmlns='urn:foreign'/>", "<use href='#id'/>",
-            "<g style='fill:red'/>", "<g onload='bad()'/>", "<rect fill='URL(#red)'/>", "<g><script/></g>",
+            "<g style='fill:var(--red)'/>", "<g onload='bad()'/>", "<rect fill='URL(#red)'/>", "<g><script/></g>",
             "<rect width='1' height='-1'/>", "<circle r='1e100'/>", "<polygon points='0,0 1,1 2'/>",
             "<g transform='translate(1 2 3)'/>", "<path d='M0 0 L'/>", "<g opacity='110%'/>" })
             Check(AgentArtwork.Parse(Wrap(square + invalid) + drawing) == null,

@@ -290,7 +290,7 @@ internal sealed partial class DeskPanel
         var transfer = Btn(T("将答复带到协作台", "Move reply to workspace"), () => Transfer(last.Text), "\uE8A7", "link", true);
         transfer.IsEnabled = !Speaking && chat == null;
         var body = Col(Txt(Short(last.Question, 160), 12.5, Muted, false, true), Space(6), Rule(), Space(5),
-            header, Space(5), response, Space(7));
+            header, Space(5), ReplyPresentation.Card(response), Space(7));
         if (last.Artwork is { } image)
         {
             play.Visibility = Visibility.Collapsed;

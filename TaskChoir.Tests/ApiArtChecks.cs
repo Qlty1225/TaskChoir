@@ -1,3 +1,4 @@
+using System.IO;
 using System.Net.Http;
 using System.Text;
 using System.Text.Json;
@@ -31,6 +32,52 @@ internal static partial class Checks
         Check(HasImage(mixed) && mixed.Text == "Ranking", "Chat content blocks keep the caption separate from the image");
         var echo = ApiAdapter.Decode(Wire.Chat, Chat(new { picture.role, picture.images, content = $"![image]({url})" }), true);
         Check(HasImage(echo) && !echo.Text.Contains(data), "a repeated image data URI is not forwarded as text");
+        const string sourceNote = "来源 · 门店三季度模拟数据";
+        string markdown = $"门店销量\n![排行]({url})\n{sourceNote}";
+        var inline = ApiAdapter.Decode(Wire.Chat, Chat(new { picture.role, content = markdown }), true);
+        Check(HasImage(inline) && inline.Text.StartsWith("门店销量") && inline.Text.EndsWith(sourceNote) &&
+            !JsonSerializer.Serialize(inline).Contains(data) && !inline.Text.Contains("data:image"),
+            "Markdown reply keeps its caption and source outside inline image bytes");
+        var repeated = ApiAdapter.Decode(Wire.Azure, Chat(new { picture.role, picture.images, content = markdown + "\n" + url }), true);
+        Check(HasImage(repeated) && repeated.Text == inline.Text, "native replies discard every copy of the URI but keep text");
+        var raw = ApiAdapter.Decode(Wire.Chat, Chat(new { picture.role, content = url }), true);
+        Check(HasImage(raw) && raw.Text.Length > 0 && !raw.Text.Contains(data), "an image-only data URI is displayable");
+        var unchanged = ApiAdapter.Decode(Wire.Chat, Chat(new { picture.role, content = markdown }));
+        Check(unchanged.ImagePng == null && unchanged.Text == markdown, "ordinary text retains original Markdown");
+
+        using var jpgStream = new MemoryStream();
+        var jpg = new JpegBitmapEncoder();
+        jpg.Frames.Add(BitmapFrame.Create(pixels));
+        jpg.Save(jpgStream);
+        string jpeg = "DATA:IMAGE/JPEG;BASE64," + Convert.ToBase64String(jpgStream.ToArray());
+        var textMessage = JsonSerializer.SerializeToElement(new
+        {
+            role = "assistant", stop_reason = "end_turn",
+            content = new[] { new { type = "text", text = sourceNote + "\r\n" + jpeg } }
+        });
+        var converted = ApiAdapter.Decode(Wire.Messages, textMessage, true);
+        Check(HasImage(converted) && converted.Text == sourceNote, "standalone JPEG URI preserves surrounding source notes");
+        var response = JsonSerializer.SerializeToElement(new
+        {
+            status = "completed", output = new[] { new { type = "message", role = "assistant", status = "completed",
+                content = new[] { new { type = "output_text", text = markdown } } } }
+        });
+        Check(HasImage(ApiAdapter.Decode(Wire.Responses, response, true)), "completed Responses text accepts inline artwork");
+        foreach (string bad in new[] { url.Replace("png", "webp"), url.Replace("png", "jpeg"), "data:image/png;base64,broken!",
+            $"![open]({url}", $"![external](https://example.invalid/?x={url})", $"<think>{markdown}", $"<analysis>{markdown}</analysis>" })
+            Reject(() => ApiAdapter.Decode(Wire.Chat, Chat(new { picture.role, content = bad }), true),
+                "reject an invalid, embedded or non-final URI without treating it as text");
+        foreach (string stop in new[] { "length", "tool_calls", "" })
+            Reject(() => ApiAdapter.Decode(Wire.Chat, Chat(new { picture.role, content = markdown }, stop), true),
+                "an incomplete assistant message cannot supply a data URI");
+        var thought = ApiAdapter.Decode(Wire.Chat, Chat(new { picture.role, content = $"<think>{markdown}</think>只保留正文" }), true);
+        Check(thought is { ImagePng: null, Text: "只保留正文" }, "never collect images from reasoning");
+        var hidden = ApiAdapter.Decode(Wire.Chat, Chat(new { picture.role, content = new object[]
+        {
+            new { type = "text", role = "tool", text = markdown }, new { type = "reasoning", text = markdown },
+            new { type = "text", text = "![link](https://example.invalid/a.png)" }
+        } }), true);
+        Check(hidden.ImagePng == null && !hidden.Text.Contains(data), "ignore tool and reasoning blocks and never fetch Markdown links");
         var ordinary = ApiAdapter.Decode(Wire.Chat, Chat(new { picture.role, picture.images, content = "Text only" }));
         Check(ordinary.ImagePng == null && ordinary.Text == "Text only", "ordinary text requests never import pictures");
         Reject(() => ApiAdapter.Decode(Wire.Chat, Chat(picture)), "image-only reply requires an image task");

@@ -351,8 +351,14 @@ internal static class ProcessAdapter
             {
                 if (level == null || !level.Values.Any(v => v.Value == wanted) ||
                     expected == 5 && (level.Id != setting || level.Current != wanted))
-                    throw new InvalidDataException(T($"ACP 未提供或未确认推理强度 {wanted}，未发送任务。请换档或选择跟随默认。",
-                        $"ACP did not offer or confirm {wanted} effort. No brief sent. Choose another level or use the default."));
+                {
+                    if (trace != null) trace.EffortDeclined = true;
+                    var choices = level?.Values.Select(v => v.Value).Where(ModelOptions.Known).Distinct().ToArray() ?? [];
+                    string offered = choices.Length == 0 ? "" : T($"客户端列出 {string.Join(" / ", choices)}。",
+                        $"Offered levels include {string.Join(" / ", choices)}. ");
+                    throw new InvalidDataException(T($"ACP 未提供或未确认推理强度 {wanted}，未发送任务。{offered}请换档或选择跟随默认。",
+                        $"ACP did not offer or confirm {wanted} effort. No brief sent. {offered}Choose another level or use the default."));
+                }
                 if (level.Current != wanted)
                 {
                     setting = level.Id;
@@ -403,6 +409,16 @@ internal static class ProcessAdapter
                         }
                         if (c.Text("type") != "text") continue;
                         var chunk = c.Text("text");
+                        // Even the data URI prefix can span chunks. Keep image requests
+                        // out of previews/checkpoints until the final turn is validated.
+                        if (request.ImageRequested)
+                        {
+                            if (chunk.Length > 6_000_000 - text.Length)
+                                throw new InvalidDataException(T("ACP 图片答复过大。", "ACP image reply exceeds limit."));
+                            text.Append(chunk);
+                            if (chunk.Length > 0) trace?.Progress(CallSignal.ClientActivity);
+                            continue;
+                        }
                         text.Append(chunk);
                         TextLimits.CheckAnswer(text.Length);
                         if (chunk.Length > 0)
@@ -425,9 +441,11 @@ internal static class ProcessAdapter
                     _ => T("执行任务", "task execution")
                 };
                 string detail = error.ValueKind == JsonValueKind.Object ? error.Text("message") : "";
-                string help = detail.Contains("authentication", StringComparison.OrdinalIgnoreCase) ||
+                bool authentication = detail.Contains("authentication", StringComparison.OrdinalIgnoreCase) ||
                     detail.Contains("invalid api key", StringComparison.OrdinalIgnoreCase) ||
-                    detail.Contains("unauthorized", StringComparison.OrdinalIgnoreCase)
+                    detail.Contains("unauthorized", StringComparison.OrdinalIgnoreCase);
+                if (trace != null && expected == 5 && !authentication) trace.EffortDeclined = true;
+                string help = authentication
                     ? T("请核对所选模型对应的账户登录或 API 密钥。", "Check the account or API key for the selected model.")
                     : expected is 3 or 5 ? T("请重新读取型号与支持的档位。", "Refresh the model list and supported levels.")
                     : T("请检查客户端的错误记录和当前模型配置。", "Check the client log and current model configuration.");
@@ -488,6 +506,12 @@ internal static class ProcessAdapter
                     if (result.Text("stopReason") != "end_turn")
                         throw new InvalidDataException(T("ACP 没有返回完整答复。", "ACP did not return a complete answer."));
                     string answer = text.ToString();
+                    if (request.ImageRequested)
+                    {
+                        if (InlineArtwork.ContainsData(answer)) answer = InlineArtwork.Extract(answer, ref imagePng);
+                        TextLimits.CheckAnswer(answer.Length);
+                        token.ThrowIfCancellationRequested();
+                    }
                     if (string.IsNullOrWhiteSpace(answer))
                     {
                         if (imagePng == null && sawImage)
@@ -497,6 +521,7 @@ internal static class ProcessAdapter
                             throw new InvalidDataException(T("ACP 没有返回完整答复。", "ACP did not return a complete answer."));
                         answer = request.Chinese ? "成员已返回图片。" : "Image received from agent.";
                     }
+                    if (request.ImageRequested) trace?.TextReceived();
                     return new Output(answer, trace?.Data.ReportedModel ?? reported, trace?.Data.InputTokens ?? 0, trace?.Data.OutputTokens ?? 0)
                         { ImagePng = imagePng };
             }

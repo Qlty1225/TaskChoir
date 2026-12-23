@@ -22,6 +22,12 @@ internal sealed partial class Workbench
 
     private static string BriefProgress(Session run)
     {
+        if (run.ImageRequested && run.Done && run.Project == null)
+        {
+            var (ready, expected) = AgentArtwork.CountImages(run);
+            return T($"已收到 {run.Count} 份答复   ·   图片交付 {ready} / {expected}",
+                $"{run.Count} {(run.Count == 1 ? "reply" : "replies")} received   ·   Images delivered {ready} / {expected}");
+        }
         int live = run.Parts.Count(p => p.Status == Step.Running || p.Checking);
         int waiting = run.Parts.Count(p => p.Status == Step.Waiting);
         int stopped = run.Parts.Count(p => p.Status is Step.Failed or Step.Cancelled or Step.Skipped);
@@ -118,7 +124,7 @@ internal sealed partial class Workbench
             var find = Btn(T("查找答复", "Find in replies"), () => OpenReader(run, search: true), "\uE721", "soft", true);
             find.ToolTip = "Ctrl+F";
             Add(find);
-            if (summary || reader.Items.Length == 1 && run.Parts.Count == 1 && run.Project == null)
+            if (summary || run.Flow == Flow.Relay && run.Done && run.Project == null || reader.Items.Length == 1 && run.Parts.Count == 1 && run.Project == null)
                 Add(Btn(summary ? T("复制汇总", "Copy summary") : T("复制答复", "Copy reply"), () => Copy(first.Text), "\uE8C8", "plain", true));
             info.Children.Add(Space(5));
             info.Children.Add(actions);
@@ -127,7 +133,7 @@ internal sealed partial class Workbench
                 info.Children.Add(Space(9));
                 bool image = first.Part.ImagePng != null || AgentArtwork.Parse(first.Text) != null;
                 var preview = Txt(image ? T("下方可查看、放大或保存图片。", "View, enlarge or save the image below.") :
-                    Short(first.Text, 130), 13.5, Ink, false, true);
+                    Short(ReplyPresentation.Plain(first.Text[..Math.Min(first.Text.Length, 720)]), 130), 13.5, Ink, false, true);
                 preview.ToolTip = first.Title;
                 info.Children.Add(preview);
             }

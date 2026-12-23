@@ -53,14 +53,46 @@ internal static partial class Checks
         var image = ImageBlock(NativeImage.Encode(Pixels(3, 2)));
         var other = ImageBlock(NativeImage.Encode(Pixels(7, 1)));
         var bad = ImageBlock([0, 1, 2]);
-        var answer = await Read(request, Update(other, "stale"), Update(other, kind: "tool_call"),
+        var receipt = CallTrace.Begin(dsh, 1, false, request.Prompt);
+        var answer = await Read(request with { Trace = receipt }, Update(other, "stale"), Update(other, kind: "tool_call"),
             Update(other, kind: "agent_thought_chunk"), Update(bad), Update(image), Update(other), end);
+        Check(receipt.Data.FirstTextAt != null, "image-only ACP completion records reply arrival");
         Check(answer.ImagePng is { } png && NativeImage.Open(png) is { PixelWidth: 3, PixelHeight: 2 } &&
             answer.Text == "成员已返回图片。" && !sent.ToString().Contains("iVBOR") &&
             !JsonSerializer.Serialize(answer).Contains("iVBOR"), "ACP only keeps the first valid image in the active reply, outside prompt and text");
         string caption = Update(new { type = "text", text = "caption" });
         var plain = await Read(request with { ImageRequested = false }, Update(image), caption, end);
         Check(plain.ImagePng == null && plain.Text == "caption", "ignore unsolicited ACP images");
+
+        static string TextChunk(string value) => Update(new { type = "text", text = value });
+        string encoded = Convert.ToBase64String(NativeImage.Encode(Pixels(256, 256)));
+        string[] splitImage = [TextChunk("排名\n![图](da"), TextChunk("ta:image/png;bas"),
+            TextChunk("e64," + encoded[..99]), TextChunk(encoded[99..] + ")\n来源")];
+        using var watch = new CallWatch(new WaitPolicy(WaitMode.Notify, TimeSpan.FromMinutes(1)), TimeProvider.System, default);
+        var trace = CallTrace.Begin(dsh, 1, false, request.Prompt);
+        trace.Watch = watch;
+        var monitored = request with { Trace = trace };
+        try
+        {
+            await Read(monitored, [.. splitImage, end.Replace("end_turn", "max_tokens")]);
+            throw new Exception("Truncated ACP artwork accepted");
+        }
+        catch (InvalidDataException e)
+        {
+            Check(watch.Capture(trace.Data.Id).Fragment == null && !e.Message.Contains("iVBOR") && trace.Data.FirstTextAt == null,
+                "an unfinished ACP image cannot reach a checkpoint or preview");
+        }
+        var artwork = await Read(monitored, [.. splitImage, end]);
+        Check(encoded.Length > TextLimits.Answer && artwork.ImagePng is { } inline &&
+            NativeImage.Open(inline) is { PixelWidth: 256 } && artwork.Text.StartsWith("排名") && artwork.Text.EndsWith("来源") &&
+            !artwork.Text.Contains("iVBOR") && !trace.Metadata().Contains("iVBOR") && watch.ReadText(trace.Data.Id) == null,
+            "ACP assembles split image URIs and keeps only the caption and source in answer text");
+        try
+        {
+            await Read(request, TextChunk(new string('x', TextLimits.Answer + 1)), end);
+            throw new Exception("Oversized ACP caption accepted");
+        }
+        catch (InvalidDataException) { Check(true, "ACP image tasks retain the final text limit"); }
 
         using var jpg = new MemoryStream();
         var encoder = new JpegBitmapEncoder();

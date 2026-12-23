@@ -19,12 +19,12 @@ TaskChoir brings up to six agents into a native Windows desktop window. Write th
 
 ## Try it in a minute
 
-1. Download and extract [TaskChoir-1.0.1-win-x64.zip](https://github.com/Qlty1225/TaskChoir/releases/download/v1.0.1/TaskChoir-1.0.1-win-x64.zip). The Windows x64 build includes its .NET runtime. To build it from source, use the [Windows build instructions](#build-on-windows).
+1. Download and extract [TaskChoir-1.0.5-win-x64.zip](https://github.com/Qlty1225/TaskChoir/releases/download/v1.0.5/TaskChoir-1.0.5-win-x64.zip). The Windows x64 build includes its .NET runtime. To build it from source, use the [Windows build instructions](#build-on-windows).
 2. Open **TaskChoir.exe**. The lower-left selector shows the current language. Click it to choose **English** or **简体中文**. The app remembers your selection. Choose **Offline demo** in the top right, then **Run offline**.
 3. Compare the proposed C# patch, bug reproduction and regression checks. Click **Use next** on just the results you want. **Next round** opens an editable draft.
 4. For a live session, open **Connections** and set up your own tools or API keys. Review the recipients and permissions before sending.
 
-The built-in pagination exercise runs without a model, account, browser or network access. The desktop app starts no web server. The executable is unsigned. Compare the output of `Get-FileHash -Algorithm SHA256 .\TaskChoir-1.0.1-win-x64.zip` with the accompanying [SHA-256 checksum](https://github.com/Qlty1225/TaskChoir/releases/download/v1.0.1/TaskChoir-1.0.1-win-x64.zip.sha256).
+The built-in pagination exercise runs without a model, account, browser or network access. The desktop app starts no web server. The executable is unsigned. Compare the output of `Get-FileHash -Algorithm SHA256 .\TaskChoir-1.0.5-win-x64.zip` with the accompanying [SHA-256 checksum](https://github.com/Qlty1225/TaskChoir/releases/download/v1.0.5/TaskChoir-1.0.5-win-x64.zip.sha256).
 
 ### Drafts and quick navigation
 
@@ -101,7 +101,7 @@ Select the star to save a favorite or the pencil to label a session. Quick find 
 
 Open Settings with `Ctrl+,` and use the section buttons. Copy either path or open an existing local folder. A separate draft override is shown alongside the default and can be reset on the spot. Session details identify a client working folder, a project source with isolated copies, a test workspace or an API-only run. Mixed teams disclose the folder for later local steps even when the planner uses an API.
 
-Under **Runs**, choose whether new manual tasks pause before sharing and whether new plain-text Codex or Claude Code tasks leave native history unchecked. Under **Display**, preview the default reader size or hide recent titles in the sidebar, Quick find and completion notices. History and details still show the content. Press `F1` for shortcuts or `Ctrl+F` to focus a page's search field.
+Under **Runs**, choose whether new tasks pause before each handoff and whether new plain-text Codex or Claude Code tasks leave native history unchecked. With **Review each handoff by default**, new coordinator tasks start with planning only. Existing drafts retain their choice. Under **Display**, preview the default reader size or hide recent titles in the sidebar, Quick find and completion notices. History and details still show the content. Press `F1` for shortcuts or `Ctrl+F` to focus a page's search field.
 
 ## Check before sending
 
@@ -133,11 +133,25 @@ Select 1–24 files. Text files can contain up to 240,000 bytes each. UTF-8 and 
 - Excel uses cell addresses and raw values. Dates may appear as numbers. Formulas use cached results which can be stale. Formulas and links are never executed.
 - PowerPoint keeps slide order, omits hidden slides and speaker notes and reads common text shapes. It does not reconstruct charts or interpret images.
 
+## Read results and recover failed work
+
+Choose how you want the answer presented, review the original text, or recover a failed task without changing its history.
+
+1. Choose **Output format** to preview a briefing, comparison table, procedure or ranking chart request. **Apply to task** inserts editable wording in the brief without calling a model. Switching formats replaces the unchanged request.
+2. Everyday replies, blind comparisons and desktop answers support headings, quotes, lists, tables, bold and code. Relays open on the final handoff. In the reader, **Original** shows the exact text. Searching uses that text and clearing the search restores the previous view. **Copy reply** retains markup. **Copy plain text** produces tab-separated columns and a placeholder for a supported drawing. Long answers use segments. Complex formatting and markup spanning segments may appear as source.
+3. If a step fails, check its receipt and submission status. For ordinary tasks, **Try another model** or **Try another agent** starts a single-agent draft with just the original brief. The prior roles and replies stay in the old session. To continue the original workflow, review the retry scope and handoffs. New calls can cost money.
+
+DeepSeek Harness can list separate IDs for account sign-in and API keys. Choose **Model** beside the member, then **List client models**. If your client offers `deepseek-account`, **Fill account example · Flash / low** fills in `["deepseek-account","deepseek-flash"]` and `low`. Review and select **Use for task**. Listing a model does not confirm access to inference.
+
+- Before a lookup, the Harness picker suggests `off / low / high / max` and **Use default**. A live listing for the selected model can supply different levels. The session must confirm any explicit effort before receiving the brief. If your client omits `medium`, choose a supported level. **Save default** applies it to future tasks.
+- Existing drafts and teams can override saved defaults. Use **Change effort** to correct an incompatible choice before planning. After a failed ACP step in a coordinator task, **Edit with current connections** opens a new unsent draft. The previous receipt stays intact. A new run starts from planning and can incur new charges.
+
 ## Export documents and offline web pages
 
 Use **Export** on a session to review the whole report, completed replies, selected replies or the final synthesis. Selected replies take precedence. Edits are kept separately for each scope until you close the window. **Export reply** in the reader saves just that reply, without the brief, other agents or receipts.
 
 - Markdown and plain text preserve the edited source as UTF-8.
+- When exporting a single reply, Word and offline HTML can embed one supported inline SVG as a static PNG at its original position. Multiple drawings, unsupported markup and verbatim source fences remain text. Save separate PNG and JPEG attachments using the image controls.
 - Word and offline HTML support common headings, bold, quotes, bullets, fenced code and simple pipe tables. Use **Layout preview**, then **Edit source** to make changes. Very long previews show a notice. Saving includes the entire source. The full report preserves quoted tasks and replies literally.
 - Offline HTML is printable. Input links and HTML remain text. No remote resources are loaded. Review the destination and content carefully. Exports are unencrypted.
 
@@ -182,9 +196,27 @@ Try “Draw a ranking chart of quarterly sales. Central sold 1,180 units, Colleg
 - If no supported final image arrives, choose **Edit image request** to review a new draft. Your client still needs working credentials and a model that supports the requested output.
 - The session history setting applies to images. Save desktop assistant images before the next reply. Image exports are unencrypted. Check the evidence and any estimates yourself.
 
+### Retry one missing image
+
+Choose **Retry this image** next to a missing result. Check the original recipient, model, folder and previous reply. **Request image** starts a separate, single-call task with the same history mode. Cancelling sends nothing. Your draft and earlier results stay intact.
+
+Only the brief, drawing request and that agent’s own previous reply are included. Use **Edit image request** to supply missing data. Supported replies with embedded PNG or JPEG data in Markdown keep surrounding notes and sources. If the original call failed, check the connection and sign-in first.
+
+### Revise an image
+
+Open a delivered image and choose **Edit image**. Try “Use a dark bar chart, highlight the top store and keep the sales figures.”
+
+1. Enter the changes and choose **Review request**. Check the artist, model, effort, original brief and reference material.
+2. The original agent receives the previous SVG and notes. For a PNG or JPEG, review the reference or turn it off for a text-only redraw. Sending a reference requires vision support from the client and model.
+3. **Request changes** makes one call. A separate session uses the original storage mode. The original result and unsent draft stay intact. Choose **Compare versions** when the edit included an SVG or reference image.
+
+References use a white background for transparency and are limited to 1,600 pixels on the long edge and 4 MB. Check for private details before sending. The new session keeps its own reference even if you delete the original. Text-only redraws may differ visually. Older records without enough connection details may require a new task.
+
+In the enlarged view, use Ctrl + wheel and drag, or select **Fit to window** or **Actual size**. PNG export keeps the complete drawing. The viewer accepts a limited set of inline SVG styles and RGB or RGBA colors. It rejects stylesheets, scripts and external resources.
+
 ## Delegate a goal
 
-With two or more agents in Coordinator mode, type or dictate the goal. Select **Delegate** or press `Ctrl+Shift+Enter`. Review the brief, recipients, budget and possible charges. One revision is allowed by default. **Adjust scope** lets you choose another coordinator, budget or approval mode. **Authorize this run** is required for automatic handoffs. With a hold preference, **Plan first** requests a single planning step. **Start session** still opens detailed setup.
+With two or more agents in Coordinator mode, type or dictate the goal. **Start session** and **Delegate** open the same review. You can also press `Ctrl+Enter` or `Ctrl+Shift+Enter`. Review the brief, recipients, budget and possible charges. One revision is allowed by default. Use **Adjust scope** to change the coordinator, budget or approval mode. Select **Authorize this run** once to let the coordinator dispatch work, review and synthesize.
 
 The coordinator decides who should do the work and which tasks depend on earlier replies. Sharing candidate model details is optional. The planning call can include their API, CLI or ACP channel, requested model ID and reasoning effort. Client defaults may be unknown. The lead can repeat information in assignments. Roles are a separate choice.
 
@@ -256,7 +288,9 @@ Enter a brief and select two to six configured agents. New multi-agent tasks def
 
 Select **Manual roles** for parallel, peer review or relay. Loading a saved manual team retains its workflow. A final synthesizer in a manual workflow only combines completed contributions.
 
-The default sends only the planning request. Inspect the proposed assignments and edit a wave before it starts. Automatic dispatch needs approval for this session. Its call limit is three coordinator calls plus the worker count and revision limit. Explicit retries are extra. **Take over** holds new work and lets active calls finish. Large inputs, suspected credentials, unusable plans and save failures block subsequent automatic handoffs. Reopening or retrying never restores that approval. Verify the final claims independently.
+New coordinator tasks default to automatic handoffs. Nothing is sent until you authorize the run. The limit is three coordinator calls plus the candidate count and revision limit. For one coordinator and one worker, that means four calls with up to one additional revision at the default limit. Separately approved retries are extra.
+
+Clear **Run assignments, review and synthesize automatically** and choose **Send plan request** for one planning call followed by a pause before each handoff. This lets you edit assignments before a wave starts. **Take over** holds new work and lets active calls finish. Large inputs, suspected credentials, unusable plans and save failures block subsequent automatic handoffs. Reopening or retrying never restores that approval. Verify the final claims independently.
 
 ![Completed coordinator session and revision count](docs/coordinator.en.png)
 

@@ -51,8 +51,11 @@ internal sealed record JobSpec(int Slot, string Task, int[] After);
 internal static partial class Director
 {
     private static string Hash<TItem>(TItem item) => CallFacts.Digest(JsonSerializer.Serialize(item, Store.Compact));
-    private static string Binding(Session run, Coordination config) =>
-        Hash(new { run.Id, run.Text, run.Created, run.Folder, run.Limit, run.Chinese, run.Storage, config.Team, config.ReworkBudget });
+    // The prompt format is part of the evidence for every completed step.
+    // Keep the original binding for v1 histories, including unfinished plans.
+    private static string Binding(Session run, Coordination config) => config.Version == 1
+        ? Hash(new { run.Id, run.Text, run.Created, run.Folder, run.Limit, run.Chinese, run.Storage, config.Team, config.ReworkBudget })
+        : Hash(new { config.Version, run.Id, run.Text, run.Created, run.Folder, run.Limit, run.Chinese, run.Storage, config.Team, config.ReworkBudget });
 
     internal static Session Create(string text, string folder, int limit, IReadOnlyList<Seat> seats, string coordinator,
         IReadOnlyList<Agent> roster, HistoryMode storage, int rework, bool automatic, bool shareModels = false)
@@ -73,7 +76,7 @@ internal static partial class Director
                 Candidate = shareModels && s.AgentId != coordinator ? CandidateInfo.From(member) : null
             };
         }).ToArray();
-        var config = new Coordination(1, team, rework, "");
+        var config = new Coordination(2, team, rework, "");
         var run = new Session
         {
             Id = shell.Id, Created = shell.Created, Text = shell.Text, Folder = shell.Folder, Limit = shell.Limit,
@@ -99,7 +102,7 @@ internal static partial class Director
     // A record never grants automatic execution rights.
     internal static bool Valid(Session run)
     {
-        if (run.Coordinator is not { Version: 1, Team: { Length: >= 2 and <= 6 } team } c ||
+        if (run.Coordinator is not { Version: 1 or 2, Team: { Length: >= 2 and <= 6 } team } c ||
             c.ReworkBudget < 0 || c.ReworkBudget >= team.Length || run.Parts.Count < 1 || run.Parts.Count > c.Maximum ||
             run.Flow != Flow.Parallel || !run.ConfirmHandoffs || run.Limit < 1 || run.Limit >= team.Length ||
             run.Offline || run.Probe || run.Comparison != null || run.Revision != null || run.Acceptance != null ||

@@ -17,14 +17,15 @@ internal sealed partial class Workbench
         SelectMaterial(sources, prior, false, Measure, (selection, _) => review(selection));
     }
 
-    private static FrameworkElement PagedText(string text, double size, double max, string name = "", string? description = null)
+    private static FrameworkElement PagedText(string text, double size, double max, string name = "", string? description = null,
+        bool format = false)
     {
         if (text.Length <= TextLimits.Page)
         {
             var body = Readable(text, size, max);
             if (name != "") body.Name = name;
             if (description != null) System.Windows.Automation.AutomationProperties.SetName(body, description);
-            return body;
+            return format ? ReplyPresentation.Card(body) : body;
         }
         var pages = TextLimits.Pages(text).ToArray();
         var field = Readable("", size, max);
@@ -45,7 +46,7 @@ internal sealed partial class Workbench
         selector.Width = 92; selector.Name = name == "PromptText" ? "PromptSegment" : "TextSegment";
         Show(0);
         return Col(Spread(Txt(T($"{text.Length:N0} 字符", $"{text.Length:N0} chars"), 11.5, Muted, false, true),
-            Row(previous, selector, next)), Space(6), field);
+            Row(previous, selector, next)), Space(6), format ? ReplyPresentation.Card(field) : field);
     }
 
     private sealed class SliceOption(Part part, CheckBox include, ComboBox from, ComboBox to,

@@ -78,9 +78,24 @@ internal sealed partial class Workbench
         panel.Children.Add(Txt(names.Length == 2
             ? T("当前有一位执行者。主控先制定计划，再复核和汇总。想让多人分头执行，可再勾选成员。",
                 "One worker is available. The coordinator plans, reviews and synthesizes. Select more agents for separate assignments.")
-            : T("主控根据目标选择执行者，决定谁负责哪部分、哪些可同时进行。计划生成后可以查看或调整再转交。",
-                "The coordinator assigns the parts of your goal and decides what can run in parallel. Inspect or adjust the plan before dispatch."),
+            : T("主控根据目标选择执行者，决定谁负责哪部分、哪些可同时进行。",
+                "The coordinator assigns the parts of your goal and decides what can run in parallel."),
             13, Muted, false, true));
+        var dispatch = new CheckBox
+        {
+            Name = "DispatchAfterPlan", IsChecked = !HoldDelegation,
+            Content = T("分工后自动执行、复核与汇总", "Run assignments, review and synthesize automatically"),
+            Foreground = Paint(Ink), VerticalContentAlignment = VerticalAlignment.Center,
+            ToolTip = T("开始时确认本次范围。取消勾选后，每批转交前都会暂停。",
+                "Approve the scope at the start. Clear this to review each handoff.")
+        };
+        AutomationProperties.SetAutomationId(dispatch, dispatch.Name);
+        dispatch.Click += (_, _) =>
+        {
+            draft.ConfirmHandoffs = dispatch.IsChecked != true;
+            Draw(true);
+        };
+        panel.Children.Add(Space(12)); panel.Children.Add(dispatch);
         var hints = draft.Seats.Where(s => !string.IsNullOrWhiteSpace(s.Instruction)).ToList();
         if (hints.Count > 0)
         {

@@ -216,6 +216,9 @@ internal sealed partial class Workbench
         {
             var directory = Btn(T("工作目录", "Folder"), () => EditWorkingFolder(false), "\uE8B7", draft.CustomFolder ? "soft" : "quiet", true);
             directory.ToolTip = draft.Folder; actions.Children.Add(directory);
+            var output = Btn(T("输出格式", "Output format"), ChooseOutputFormat, "\uE8A5", "quiet", true);
+            output.ToolTip = T("预览并添加可编辑的排版要求", "Preview and insert editable formatting instructions");
+            actions.Children.Add(output);
             var suggest = Btn(T("建议分工", "Suggest roles"), SuggestAssignments, "\uE945", "soft", true);
             suggest.ToolTip = T("在本机预览分工，无需调用模型", "Preview assignments locally, without a model call");
             if (!first && !ManagedDraft) actions.Children.Add(suggest);
@@ -377,7 +380,7 @@ internal sealed partial class Workbench
             bool on = draft.Seats.Any(s => s.AgentId == member.Id), ready = member.Ready;
             var tuned = DraftAgent(member);
             var info = (tuned.ForTask ? T("本次", "Task") : member.Transport) + " · " +
-                (tuned.Effort.Length > 0 ? ModelOptions.Label(tuned.Effort) + " · " : "") + ModelName(tuned);
+                (tuned.Effort.Length > 0 ? ModelOptions.Label(tuned.Effort) + " · " : "") + ShortModelName(tuned);
             var desc = member.Local ? member.Transport : ready ? info : member.Transport + "  ·  " + T("待接入", "Set up");
             string label = MemberLabel(member);
             UIElement heading = Txt(label, 13.5, Ink, true);
@@ -489,7 +492,8 @@ internal sealed partial class Workbench
         string detail = sample ? T("仅本机运行，无需密钥", "Local only · No key") :
             noConnections ? T("配置连接不会直接发送任务", "Setup does not send your task") :
             ManagedDraft ? draft.Seats.Count < 2 ? T("请至少选择两位成员", "Select at least two agents") :
-                T("先核对主控和调用上限", "Review coordinator and limits first") :
+                HoldDelegation ? T("仅规划 · 后续逐步确认", "Plan first · Review each step") :
+                    T($"一次确认 · 自动执行至汇总 · 最多 {draft.Seats.Count + 3} 次", $"One approval · Up to {draft.Seats.Count + 3} calls") :
             T($"预计调用 {count} 次 · 发送前确认", $"{count} planned calls · Confirm first");
         bool busy = queue.Busy;
         var go = Btn(busy ? T("加入队列", "Add to queue") : sample ? T("运行本地示例", "Run offline") :
@@ -542,7 +546,11 @@ internal sealed partial class Workbench
         var available = DraftRoster().Where(x => !x.Local && x.Ready)
             .OrderByDescending(a => draft.Seats.Any(s => s.AgentId == a.Id)).ToArray();
         if (available.Length == 0) { Go(View.Agents); return; }
-        if (available.Length == 1) { CheckConnection(available[0], draft.Storage); return; }
+        void ReviewTests(IReadOnlyList<Agent> targets, int limit)
+        {
+            if (CheckDraftLevels(targets.Select(a => a.Id))) CheckConnections(targets, draft.Storage, limit);
+        }
+        if (available.Length == 1) { ReviewTests(available, 1); return; }
         var list = Col(Txt(T("选择要检查的连接。下一步会显示验证指令，确认后才发送。",
             "Choose the connections to check. Review the test requests before sending."), 13, Muted, false, true));
         var team = draft.Seats.Select(s => byId.GetValueOrDefault(s.AgentId)).OfType<Agent>().Select(DraftAgent).ToList();
@@ -550,13 +558,13 @@ internal sealed partial class Workbench
         {
             list.Children.Add(Space(12));
             list.Children.Add(Btn(T($"验证已勾选的 {team.Count} 位成员", $"Test {team.Count} selected agents"),
-                () => CheckConnections(team, draft.Storage, !ManagedDraft && draft.Mode == Flow.Relay ? 1 : draft.Limit), "\uE716", "soft"));
+                () => ReviewTests(team, !ManagedDraft && draft.Mode == Flow.Relay ? 1 : draft.Limit), "\uE716", "soft"));
         }
         foreach (var agent in available)
         {
             string model = RequestLabel(agent);
             var label = Spread(Row(Avatar(agent, 35), X(12)), Col(Txt(agent.Label, 14, Ink, true), Txt(Method(agent.Kind) + "  ·  " + model, 12, Muted)), true);
-            var choice = Click(Spread(label, Symbol("\uE76C", 12, Violet)), () => CheckConnection(agent, draft.Storage), py: 11);
+            var choice = Click(Spread(label, Symbol("\uE76C", 12, Violet)), () => ReviewTests([agent], 1), py: 11);
             AutomationProperties.SetName(choice, agent.Label);
             list.Children.Add(Space(9)); list.Children.Add(choice);
         }
@@ -566,10 +574,10 @@ internal sealed partial class Workbench
     {
         if (!sample && !prefs.Agents.Any(a => !a.Local && a.Ready)) { EditAgent(null); return; }
         if (string.IsNullOrWhiteSpace(draft.Text)) { composer?.Focus(); Notify(T("请先输入共同任务。", "Enter your task.")); return; }
+        if (!sample && !CheckDraftLevels()) return;
         if (ManagedDraft)
         {
-            if (draft.NeedsController) { Notify(T("原主控不可用，请先重新选择主控。", "Original coordinator unavailable. Choose a replacement first.")); return; }
-            CoordinatorSetup(ControllerIndex()); return;
+            ReviewDelegation(); return;
         }
         var r = ManualSession();
         if (r.Offline) { Start(r); return; }
@@ -601,6 +609,7 @@ internal sealed partial class Workbench
                 $"{steps.Count} calls, up to {r.Limit} at once. Each receives its own code. Drafts, roles and other replies are excluded. Charges may apply.");
         var lines = Col(Txt(r.Probe ? verify : (planning || filePlanning) && r.AutoDispatch ?
             T("以下成员可能收到任务全文、分工和依赖答复。实际调用可能产生费用。", "The following team may receive the brief, assignments and upstream replies. Charges may apply.") :
+            r.Repair is { Editing: true } ? T("确认后只调用原出图成员一次，可能产生费用。", "One call to the original agent after confirmation. Charges may apply.") :
             T($"共 {steps.Count} 步。以下成员将收到任务全文和文本附件，可能产生费用。",
             $"{steps.Count} step(s). These members receive the brief and attached text. Charges may apply."), 14, Ink, false, true), Space(12));
         void Notice(string text, string color)
@@ -615,6 +624,28 @@ internal sealed partial class Workbench
             lines.Children.Add(Space(10));
         }
         if (note != null) Notice(note, Violet);
+        if (r.Repair is { } repair)
+        {
+            if (repair.Editing)
+            {
+                Notice(RevisionScope(repair.Action), Ink);
+                if (repair.InputFrame() is { } frame)
+                {
+                    lines.Children.Add(new Image { Name = "ReviewedArtwork", Source = frame.Picture, MaxHeight = 195 });
+                    lines.Children.Add(Space(8));
+                    Notice(T("请核对参考图中的隐私信息。接收方需支持看图，发送失败不会自动改用文字重发。",
+                        "Check for private details. The selected model needs vision support. There is no automatic text fallback."), Red);
+                    if (targets[0].Kind == Adapter.Codex)
+                        Notice(T("Codex 会通过临时 PNG 接收参考图，文件在关闭后删除。", "Codex receives a temporary PNG deleted on close."), Muted);
+                }
+            }
+            lines.Children.Add(new Expander
+            {
+                Header = T("查看将附带的上次答复", "Review previous reply"),
+                Content = PagedText(repair.Previous, 13, 180)
+            });
+            lines.Children.Add(Space(9));
+        }
         if (planning)
         {
             if (planActions != null)
@@ -764,13 +795,13 @@ internal sealed partial class Workbench
         }
         var footer = Col();
         CheckBox? native = null;
-        if (targets.Any(a => a.Kind is Adapter.Codex or Adapter.Claude))
+        if (r.Repair?.ReferencePng == null && targets.Any(a => a.Kind is Adapter.Codex or Adapter.Claude))
         {
             bool plain = r.Storage == HistoryMode.Plain;
             native = new CheckBox
             {
                 Name = "KeepNativeHistory", IsEnabled = plain,
-                IsChecked = plain && (!prefs.DisableNativeDefault && r.Revision == null &&
+                IsChecked = plain && (!prefs.DisableNativeDefault && r.Repair == null && r.Revision == null &&
                     r.Parts.All(p => p.Status == Step.Queued) || r.KeepClientHistory),
                 Content = T("允许 Codex / Claude Code 保留原生会话", "Allow Codex / Claude Code to keep native sessions")
             };

@@ -7,7 +7,7 @@ namespace TaskChoir;
 
 internal enum ModelEvidence { None, Api, ClientResult, ClientUsage, Session, Selection }
 internal enum CallEnd { Running, Completed, Failed, Cancelled, Interrupted }
-internal enum CallIssue { Timeout, LocalStop, Restarted, ApiRejected, Network, Start, ClientExit, Session, ModelSwitch, MissingReply, InvalidReply, Other, ExternalCancellation }
+internal enum CallIssue { Timeout, LocalStop, Restarted, ApiRejected, Network, Start, ClientExit, Session, ModelSwitch, MissingReply, InvalidReply, Other, ExternalCancellation, EffortSelection }
 
 internal static class EvidenceLabel
 {
@@ -33,6 +33,10 @@ internal sealed record CallFacts
     public string? Target { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? RouteDigest { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ImageRoute { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ReferenceDigest { get; init; }
     public string? RequestedModel { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? RequestedEffort { get; init; }
@@ -114,6 +118,7 @@ internal sealed record CallFacts
 internal sealed class CallTrace
 {
     internal CallWatch? Watch { get; set; }
+    internal bool EffortDeclined { get; set; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public AnswerSlice[]? Shared { get; init; }
     internal void Progress(CallSignal signal, string? text = null, bool separate = false) => Watch?.Signal(signal, text, separate);
@@ -230,6 +235,7 @@ internal sealed class CallTrace
         if (failure is OperationCanceledException) return CallIssue.ExternalCancellation;
         if (f.HttpStatus >= 300) return CallIssue.ApiRejected;
         if (f.IsApi && (failure is System.Net.Http.HttpRequestException || f.Submitted != null && f.ResponseAt == null)) return CallIssue.Network;
+        if (f.IsAcp && f.Submitted == null && EffortDeclined) return CallIssue.EffortSelection;
         if (!f.IsApi && f.ProcessStarted == null) return CallIssue.Start;
         if (f.IsAcp && f.DifferentModel && f.Submitted == null) return CallIssue.ModelSwitch;
         if (!f.IsApi && f.ExitCode is not (null or 0)) return CallIssue.ClientExit;

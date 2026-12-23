@@ -22,7 +22,7 @@ internal sealed partial class Workbench
         if (change == RunChange.Added)
         {
             if (session.Temporary) temporaryRuns.Insert(0, session);
-            if (!session.Probe && session.Revision == null && session.Project?.Revision == null)
+            if (!session.Probe && session.Repair == null && session.Revision == null && session.Project?.Revision == null)
             {
                 if (sample) { draft = beforeSample ?? NewDraft(); beforeSample = null; sample = false; }
                 else
@@ -228,7 +228,9 @@ internal sealed partial class Workbench
         }
         else if (offlineDemo) SampleMode(true);
         if (r.Storage != HistoryMode.Plain && draft.Storage != HistoryMode.Temporary) draft.Storage = r.Storage;
-        draft.ConfirmHandoffs = r.ConfirmHandoffs;
+        // A coordinator's ConfirmHandoffs protects the stored graph. It is
+        // not a preference for new drafts, which require fresh authorization.
+        draft.ConfirmHandoffs = r.Coordinator == null ? r.ConfirmHandoffs : prefs.PauseByDefault;
         draft.Text = material; Go(View.Compose); composer?.Focus();
     });
     private void Delete(Session r)
@@ -352,6 +354,7 @@ internal sealed partial class Workbench
             page.Children.Add(Overview(r));
             page.Children.Add(Space(12));
         }
+        if (!running && !r.InQueue) ShowRunRecovery(page, r);
         if (!running && !r.InQueue && !r.Probe && r.Project == null)
             ShowArtwork(page, r);
         if (r.Comparison != null)
@@ -448,15 +451,6 @@ internal sealed partial class Workbench
             page.Children.Add(Space(14));
             page.Children.Add(Box(Spread(Txt(reason, 13, caution ? Red : Violet, true, true), share), caution ? "#FFF1E5" : Tint, 10, 12, Clear));
         }
-        if (!running && !r.InQueue && !r.Offline && r.Parts.Any(p => NeedsRecovery(r, p)))
-        {
-            page.Children.Add(Space(14));
-            var hint = r.Probe ? T("部分验证未通过。可单独查看原因或重新验证。", "Some checks failed. Inspect or test each agent separately.") :
-                T("存在未完成的步骤。可核对原因、重试范围或继续使用已有答复。", "Some steps are incomplete. Review causes and retry scope or keep working with completed replies.");
-            var resolve = Btn(T("查看处理建议", "See options"), () => Safe(() => ShowRecovery(r)), style: "plain", small: true);
-            resolve.Name = "RecoveryOptions";
-            page.Children.Add(Box(Spread(Txt(hint, 13, "#8D5420", false, true), Row(X(8), resolve)), "#FFF1E3", 9, 12, Clear));
-        }
         foreach (var phase in r.Parts.GroupBy(p => p.Phase).OrderBy(g =>
             r.Project?.Led == true ? r.Parts.IndexOf(g.First()) :
             g.Key == Phase.Synthesis && !running ? -1 : r.Coordinator == null ? (int)g.Key : r.Parts.IndexOf(g.First())))
@@ -476,11 +470,13 @@ internal sealed partial class Workbench
                 _ => T("汇总答复", "Final synthesis")
             };
             page.Children.Add(Txt(r.Probe ? T("验证答复", "Test reply") : title, 16, Ink, true)); page.Children.Add(Space(11));
+            bool wide = batch.Count > 1 && !r.Probe && r.Project == null &&
+                batch.Any(p => ReplyPresentation.HasTable(p.Answer));
             int width = batch.Count == 1 ? 1 : 2;
             var deck = new Grid();
             void Arrange(double available)
             {
-                int columns = available >= 910 && batch.Count == 3 ? 3 : available >= 620 && batch.Count > 1 ? 2 : 1;
+                int columns = wide ? 1 : available >= 910 && batch.Count == 3 ? 3 : available >= 620 && batch.Count > 1 ? 2 : 1;
                 if (deck.ColumnDefinitions.Count > 0 && width == columns) return;
                 width = columns;
                 deck.ColumnDefinitions.Clear(); deck.RowDefinitions.Clear();
@@ -558,7 +554,8 @@ internal sealed partial class Workbench
                 (p.Phase is Phase.Work or Phase.Synthesis or Phase.Refinement) && AgentArtwork.Parse(p.Answer) != null)
                 list.Children.Add(new Expander { Header = T("查看图片源码与说明", "Image source and notes"),
                     Content = PagedText(p.Answer, 13.5, 356) });
-            else list.Children.Add(PagedText(p.Answer, 13.5, p.Phase == Phase.Synthesis ? 550 : 356));
+            else list.Children.Add(PagedText(p.Answer, p.Phase == Phase.Synthesis ? 15 : 14, p.Phase == Phase.Synthesis ? 550 : 356,
+                format: !session.Probe && session.Project == null && p.Phase != Phase.Planning && p.Status == Step.Done));
             if (p.Latest is { } tokens && (tokens.InputTokens != null || tokens.OutputTokens != null))
             {
                 list.Children.Add(Space(10)); list.Children.Add(Txt($"↑ {tokens.InputTokens?.ToString("N0") ?? "—"}   ↓ {tokens.OutputTokens?.ToString("N0") ?? "—"}   tokens", 11.5, Muted));

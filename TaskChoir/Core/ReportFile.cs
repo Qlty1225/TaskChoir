@@ -65,14 +65,18 @@ internal static class ReportFile
 
     private static void Html(TextWriter output, string text)
     {
+        var figure = ReplyFigure.Read(text);
+        string images = figure == null ? "" : ";img-src data:";
         output.WriteLine("<!doctype html>");
         output.WriteLine(Zh ? """<html lang="zh-CN">""" : """<html lang="en">""");
-        output.WriteLine("""
+        output.WriteLine($"""
             <head>
             <meta charset="utf-8">
             <meta name="viewport" content="width=device-width,initial-scale=1">
-            <meta http-equiv="Content-Security-Policy" content="default-src 'none';style-src 'unsafe-inline';base-uri 'none';form-action 'none'">
+            <meta http-equiv="Content-Security-Policy" content="default-src 'none';style-src 'unsafe-inline';base-uri 'none';form-action 'none'{images}">
             <title>TaskChoir</title>
+            """);
+        output.WriteLine("""
             <style>
             *{box-sizing:border-box}body{margin:0;background:#f1f3f9;color:#20263e;font:16px/1.75 "Segoe UI","Microsoft YaHei UI",sans-serif}
             main{max-width:900px;margin:3rem auto;background:white;border-radius:14px;border-top:6px solid #6252d9;padding:clamp(18px,6vw,68px);box-shadow:0 5px 26px #2120490a;overflow-wrap:anywhere}
@@ -83,7 +87,8 @@ internal static class ReportFile
             hr{border:0;border-top:1px solid #d9deeb;margin:1.4em 0}
             pre,code{font: .92em/1.55 Consolas,monospace;background:#f2f4f9;border-radius:5px}
             code{padding:.05em .25em}pre{padding:1em;margin:.75em 0;tab-size:4}
-            table{width:100%;border-collapse:collapse;margin:1em 0;font-size:.95em}
+            table{width:100%;border-collapse:collapse;margin:1em 0;font-size:.95em;font-variant-numeric:tabular-nums}
+            .right{text-align:right}.center{text-align:center}
             th,td{border:1px solid #dce0ec;text-align:left;padding:.52em .75em;vertical-align:top}
             th{background:#ece9ff;color:#352d80}tbody tr:nth-child(even){background:#f8f9fc}tr{break-inside:avoid}
             @media(max-width:900px){main{margin:0;border-radius:0}table{display:block;overflow-x:auto}}
@@ -92,6 +97,21 @@ internal static class ReportFile
             </head>
             <body><main>
             """);
+        if (figure == null) HtmlContent(output, text);
+        else
+        {
+            HtmlContent(output, figure.Before);
+            string alt = T("报告插图", "Report figure");
+            output.Write($"""<img style="display:block;max-width:100%;height:auto;max-height:90vh;object-fit:contain;margin:1em auto;break-inside:avoid" alt="{alt}" src="data:image/png;base64,""");
+            output.Write(Convert.ToBase64String(NativeImage.Encode(figure.Image)));
+            output.WriteLine("\">");
+            HtmlContent(output, figure.After);
+        }
+        output.WriteLine("</main></body></html>");
+    }
+
+    private static void HtmlContent(TextWriter output, string text)
+    {
         void Inline(string value)
         {
             foreach (var span in PaperLayout.Spans(value))
@@ -105,8 +125,11 @@ internal static class ReportFile
         {
             if (block.Kind == PaperKind.Code)
             {
+                if (code && block.StartsCode) { output.WriteLine("</pre>"); code = false; }
                 if (!code) output.Write("<pre>");
                 else output.Write('\n');
+                // HTML ignores an initial line feed immediately after <pre>.
+                if (!code && block.Text.Length == 0) output.Write("<span></span>");
                 code = true;
                 output.Write(WebUtility.HtmlEncode(block.Text));
                 continue;
@@ -119,10 +142,12 @@ internal static class ReportFile
                 {
                     if (r == 1) output.WriteLine("</thead><tbody>");
                     output.Write("<tr>");
-                    foreach (var cell in rows[r])
+                    for (int c = 0; c < rows[r].Length; c++)
                     {
-                        output.Write(r == 0 ? """<th scope="col">""" : "<td>");
-                        Inline(cell);
+                        output.Write(r == 0 ? "<th scope=\"col\"" : "<td");
+                        if (block.Align?[c] is "right" or "center") output.Write($" class=\"{block.Align[c]}\"");
+                        output.Write('>');
+                        Inline(rows[r][c]);
                         output.Write(r == 0 ? "</th>" : "</td>");
                     }
                     output.WriteLine("</tr>");
@@ -141,6 +166,5 @@ internal static class ReportFile
             output.WriteLine("</" + tag + ">");
         }
         if (code) output.WriteLine("</pre>");
-        output.WriteLine("</main></body></html>");
     }
 }
