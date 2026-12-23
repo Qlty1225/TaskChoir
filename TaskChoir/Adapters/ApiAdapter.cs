@@ -117,11 +117,13 @@ internal static class ApiAdapter
         }
         using var body = await response.Content.ReadAsStreamAsync(ct);
         using var buffer = new MemoryStream();
+        // A 4 MB image needs 5,333,336 base64 characters plus the JSON envelope.
+        int maxResponseBytes = request.ImageRequested ? 6_000_000 : 4_000_000;
         var block = new byte[16384];
         int n;
         while ((n = await body.ReadAsync(block, ct)) > 0)
         {
-            if (buffer.Length + n > 4_000_000) throw new InvalidDataException(T("服务返回数据量过大。", "Response exceeds limit."));
+            if (buffer.Length + n > maxResponseBytes) throw new InvalidDataException(T("服务返回数据量过大。", "Response exceeds limit."));
             trace?.Progress(CallSignal.Receiving);
             buffer.Write(block, 0, n);
         }
@@ -149,30 +151,47 @@ internal static class ApiAdapter
             };
             if (root.TryGetProperty("usage", out var usage)) trace.Usage(usage);
         }
-        var result = Decode(provider.Protocol, root);
+        var result = Decode(provider.Protocol, root, request.ImageRequested);
         trace?.Progress(CallSignal.Result);
         trace?.TextReceived();
         return result;
     }
 
-    internal static Output Decode(Wire protocol, JsonElement root)
+    internal static Output Decode(Wire protocol, JsonElement root) => Decode(protocol, root, false);
+
+    internal static Output Decode(Wire protocol, JsonElement root, bool imageRequested)
     {
-        static InvalidDataException Incomplete() => new(T("服务未返回完整的文本答复，已停止转交。", "The service did not return a complete text response."));
+        static InvalidDataException Incomplete() => new(T("服务未返回完整答复，已停止转交。", "The service did not return a complete response."));
         if (root.ValueKind != JsonValueKind.Object || root.TryGetProperty("error", out var error) && error.ValueKind != JsonValueKind.Null)
             throw Incomplete();
         var model = root.Text("model");
         root.TryGetProperty("usage", out var usage);
+        byte[]? image = null;
         Output Answer(string text, bool chat = false)
         {
+            // Some gateways repeat the attachment as a Markdown data URI.
+            if (imageRequested && text.Contains("data:image/", StringComparison.OrdinalIgnoreCase) &&
+                text.Contains(";base64,", StringComparison.OrdinalIgnoreCase)) text = "";
+            if (image != null && string.IsNullOrWhiteSpace(text)) text = T("成员已返回图片。", "Image received from agent.");
             if (string.IsNullOrWhiteSpace(text)) throw Incomplete();
             return new Output(text, model, usage.CountOf(chat ? "prompt_tokens" : "input_tokens"),
-                usage.CountOf(chat ? "completion_tokens" : "output_tokens"));
+                usage.CountOf(chat ? "completion_tokens" : "output_tokens")) { ImagePng = image };
         }
         if (protocol == Wire.Messages)
         {
             if (root.Text("stop_reason") is not ("end_turn" or "stop_sequence") ||
                 !root.TryGetProperty("content", out var parts) || parts.ValueKind != JsonValueKind.Array) throw Incomplete();
-            var text = parts.EnumerateArray().Where(x => x.Text("type") == "text").Select(x => x.Text("text"));
+            if (imageRequested && root.Text("role") is not ("" or "assistant")) throw Incomplete();
+            var text = new List<string>();
+            foreach (var block in parts.EnumerateArray())
+            {
+                if (block.Text("type") == "text") text.Add(block.Text("text"));
+                if (!imageRequested || root.Text("role") != "assistant") continue;
+                if (block.Text("type") is "refusal" or "tool_use") throw Incomplete();
+                if (block.Text("type") == "image" && block.Text("role") is "" or "assistant" &&
+                    block.TryGetProperty("source", out var source) && source.Text("type") == "base64")
+                    image ??= NativeImage.Decode(source.Text("media_type"), source.Text("data"));
+            }
             return Answer(string.Join("\n", text));
         }
         if (protocol is Wire.Responses or Wire.AgentApi)
@@ -182,6 +201,17 @@ internal static class ApiAdapter
             var answers = new List<string>();
             foreach (var item in output.EnumerateArray())
             {
+                if (imageRequested && item.Text("type") == "image_generation_call" && item.Text("role") is "" or "assistant")
+                {
+                    if (root.Text("status") != "completed" || item.Text("status") != "completed") throw Incomplete();
+                    image ??= item.Text("output_format") switch
+                    {
+                        "" or "png" => NativeImage.Decode("image/png", item.Text("result")),
+                        "jpeg" or "jpg" => NativeImage.Decode("image/jpeg", item.Text("result")),
+                        _ => null
+                    };
+                    continue;
+                }
                 if (item.Text("type") != "message" || item.Text("role") is not ("" or "assistant")) continue;
                 if (item.Text("status") is not ("" or "completed") ||
                     root.Text("status") == "" && item.Text("status") == "" ||
@@ -199,8 +229,29 @@ internal static class ApiAdapter
         var choice = choices[0];
         if (choice.Text("finish_reason") is { Length: > 0 } stop && stop != "stop")
             throw new InvalidDataException(T("服务未正常完成，已阻止传递截断的答案。", "The provider did not finish normally. Incomplete output was not forwarded."));
-        if (!choice.TryGetProperty("message", out var answer)) throw Incomplete();
+        if (choice.ValueKind != JsonValueKind.Object || !choice.TryGetProperty("message", out var answer)) throw Incomplete();
+        if (imageRequested && answer.Text("role") is not ("" or "assistant")) throw Incomplete();
         string body = answer.Text("content").TrimStart();
+        if (imageRequested && choice.Text("finish_reason") == "stop" && answer.Text("role") == "assistant")
+        {
+            if (answer.Text("refusal").Length > 0 ||
+                answer.TryGetProperty("tool_calls", out var tools) && tools.ValueKind == JsonValueKind.Array && tools.GetArrayLength() > 0)
+                throw Incomplete();
+            if (answer.TryGetProperty("images", out var images) && images.ValueKind == JsonValueKind.Array)
+                foreach (var block in images.EnumerateArray())
+                    if (block.Text("type") is "" or "image_url") image ??= InlineImage(block);
+            if (answer.TryGetProperty("content", out var content) && content.ValueKind == JsonValueKind.Array)
+            {
+                var text = new List<string>();
+                foreach (var block in content.EnumerateArray())
+                {
+                    if (block.Text("type") == "refusal") throw Incomplete();
+                    if (block.Text("type") == "text") text.Add(block.Text("text"));
+                    if (block.Text("type") == "image_url") image ??= InlineImage(block);
+                }
+                body = string.Join("\n", text).TrimStart();
+            }
+        }
         if (body.StartsWith("<think>", StringComparison.OrdinalIgnoreCase))
         {
             int end = body.IndexOf("</think>", StringComparison.OrdinalIgnoreCase);
@@ -208,6 +259,17 @@ internal static class ApiAdapter
             body = body[(end + 8)..].TrimStart();
         }
         return Answer(body, chat: true);
+    }
+
+    private static byte[]? InlineImage(JsonElement block)
+    {
+        if (block.ValueKind != JsonValueKind.Object || block.Text("role") is not ("" or "assistant") ||
+            !block.TryGetProperty("image_url", out var image)) return null;
+        var url = image.ValueKind == JsonValueKind.String ? image.GetString()! : image.Text("url");
+        const string png = "data:image/png;base64,", jpeg = "data:image/jpeg;base64,";
+        if (url.StartsWith(png, StringComparison.OrdinalIgnoreCase)) return NativeImage.Decode("image/png", url[png.Length..]);
+        if (url.StartsWith(jpeg, StringComparison.OrdinalIgnoreCase)) return NativeImage.Decode("image/jpeg", url[jpeg.Length..]);
+        return null;
     }
 
     internal static string Text(this JsonElement element, string field) =>

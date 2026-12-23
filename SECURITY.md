@@ -4,6 +4,8 @@ Share concerns privately with the maintainer. Include the application version, a
 
 ## Trust boundaries
 
+- Agent artwork in v1.0.1 uses a restricted SVG renderer or embedded PNG and JPEG bytes. Image previews never follow file paths or links. The app does not grant drawing requests extra tools, file access or API credentials. Images in collaborative sessions follow the chosen history policy. Save exported images in a trusted location. They are unencrypted and can contain sensitive data or signatures.
+
 - Selecting a point supplies only coordinates. An explicit local display or navigation request reads the selected region again. Navigation inspects supported Windows UI Automation controls. It requires a separate one-step confirmation and rechecks the displayed pixels and the target. Dynamic content may invalidate the check, and another process can change between verification and operation. Use trusted apps and verify the result. An already-issued step cannot be recalled. Selection or focus changes may have effects specific to the target application.
 
 - Ordinary dictation has no sending permission. Optional voice chat has a separate confirmation covering a fixed recipient, up to three calls within two minutes, and an optional still for the first call. A recognized standalone ask command or the Ask now button sends the current text immediately within that scope. Background speech, playback from another app or recognition errors may trigger a call. Ask permission is disabled during local narration. For sensitive tasks use manual review. Voice output may be audible to other people.

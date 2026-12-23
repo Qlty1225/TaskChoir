@@ -109,7 +109,7 @@ internal static partial class RequirementVersion
                 p.Answer.Length > TextLimits.Answer || p.Calls.Count != 0 || p.Adopted != null || p.Checkpoint != null ||
                 p.Unfinished != null || p.Evaluation != null || p.RuleChecks != null || p.Began != null ||
                 p.InputTokens != 0 || p.OutputTokens != 0 || p.Millis != 0 || p.Model != "" ||
-                p.Error != "" || s.OldAnswer != CallFacts.Digest(p.Answer))) return null;
+                p.Error != "" || s.OldAnswer != CallFacts.ReplyDigest(p))) return null;
         }
         return steps.All(s => s.Cause == ChangeCause.Reuse) ? null : plan;
     }
@@ -128,7 +128,7 @@ internal static partial class RequirementVersion
     {
         if (p.Adopted != null || p.Status != Step.Done || p.Answer.Length > TextLimits.Answer ||
             string.IsNullOrWhiteSpace(p.Answer) || p.Latest is not { HasReply: true, Valid: true } call ||
-            call.AnswerDigest != CallFacts.Digest(p.Answer) || !Digest(call.PromptDigest)) return false;
+            call.AnswerDigest != CallFacts.ReplyDigest(p) || !Digest(call.PromptDigest)) return false;
         try { return call.PromptDigest == CallFacts.Digest(Conductor.BuildPrompt(run, p, p.Calls[^1].Shared)); }
         catch (InvalidOperationException) { return false; }
     }
@@ -154,7 +154,7 @@ internal static partial class RequirementVersion
         run.Id, run.Created, run.Text, run.Folder, run.Flow, run.Chinese, run.Limit, run.Storage,
         Version = plan?.Binding,
         Parts = run.Parts.Select((p, i) => new { p.Id, p.AgentId, p.Name, p.Role, p.Phase,
-            Answer = CallFacts.Digest(p.Answer), Source = Origin(run, i, plan), Inputs = SourcesUsed(run, i, plan) })
+            Answer = CallFacts.ReplyDigest(p), Source = Origin(run, i, plan), Inputs = SourcesUsed(run, i, plan) })
     });
 
     internal static StepEdit[] Edits(Session parent)
@@ -178,6 +178,7 @@ internal static partial class RequirementVersion
         var run = new Session
         {
             Text = brief, Folder = parent.Folder, Flow = parent.Flow, Limit = parent.Limit, Storage = parent.Storage,
+            ImageRequested = brief == parent.Text ? parent.ImageRequested : AgentArtwork.Requested(brief),
             Chinese = parent.Chinese, ConfirmHandoffs = true, Choices = parent.Choices?.ToArray()
         };
         var steps = new VersionStep[edits.Count];
@@ -193,10 +194,11 @@ internal static partial class RequirementVersion
             var part = new Part
             {
                 AgentId = old.AgentId, Name = member?.Label ?? old.Name, Via = member?.Transport ?? old.Via,
+                ImagePng = reuse ? old.ImagePng?.ToArray() : null,
                 Role = role, Phase = old.Phase, Status = reuse ? Step.Done : Step.Queued, Answer = reuse ? old.Answer : ""
             };
             run.Parts.Add(part);
-            steps[i] = new(old.Id, part.Id, CallFacts.Digest(old.Role), CallFacts.Digest(old.Answer), Origin(parent, i, previous),
+            steps[i] = new(old.Id, part.Id, CallFacts.Digest(old.Role), CallFacts.ReplyDigest(old), Origin(parent, i, previous),
                 used, cause, edit.Test, edit.Literal);
         }
         if (steps.All(s => s.Cause == ChangeCause.Reuse))

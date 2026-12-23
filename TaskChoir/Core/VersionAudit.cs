@@ -52,9 +52,10 @@ internal static partial class RequirementVersion
             var after = run.Parts[i];
             var step = plan.Steps[i];
             if (step.ParentPart != before.Id || before.Id == after.Id || before.AgentId != after.AgentId || before.Phase != after.Phase ||
-                step.OldRole != CallFacts.Digest(before.Role) || step.OldAnswer != CallFacts.Digest(before.Answer) ||
+                step.OldRole != CallFacts.Digest(before.Role) || step.OldAnswer != CallFacts.ReplyDigest(before) ||
                 step.Origin != Origin(parent, i, previous) || !step.Used.SequenceEqual(SourcesUsed(parent, i, previous)) ||
-                step.Cause == ChangeCause.Reuse && (before.Answer != after.Answer || before.Name != after.Name || before.Via != after.Via))
+                step.Cause == ChangeCause.Reuse && (before.Answer != after.Answer || before.Name != after.Name || before.Via != after.Via ||
+                    !before.ImagePng.AsSpan().SequenceEqual(after.ImagePng)))
                 throw Invalid();
         }
         return parent;

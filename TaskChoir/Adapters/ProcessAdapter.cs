@@ -331,6 +331,8 @@ internal static class ProcessAdapter
             trace?.Report(safe, ModelEvidence.Session, id.Length > 0 ? "configOptions.currentValue" : "models.currentModelId");
         }
         StringBuilder text = new();
+        byte[]? imagePng = null;
+        bool sawImage = false;
         async Task Send(object value)
         {
             await writer.WriteLineAsync(JsonSerializer.Serialize(value, Store.Compact).AsMemory(), token);
@@ -390,8 +392,16 @@ internal static class ProcessAdapter
                     if (expected == 4 && update.Text("sessionUpdate") is "tool_call" or "tool_call_update" or "plan" or "agent_thought_chunk")
                         trace?.Progress(CallSignal.ClientActivity);
                     if (expected == 4 && update.Text("sessionUpdate") == "agent_message_chunk" &&
-                        update.TryGetProperty("content", out var c) && c.Text("type") == "text")
+                        update.TryGetProperty("content", out var c))
                     {
+                        if (request.ImageRequested && imagePng == null && c.Text("type") == "image")
+                        {
+                            sawImage = true;
+                            trace?.Progress(CallSignal.ClientActivity);
+                            imagePng = NativeImage.Decode(c.Text("mimeType"), c.Text("data"));
+                            token.ThrowIfCancellationRequested();
+                        }
+                        if (c.Text("type") != "text") continue;
                         var chunk = c.Text("text");
                         text.Append(chunk);
                         TextLimits.CheckAnswer(text.Length);
@@ -405,8 +415,24 @@ internal static class ProcessAdapter
                 continue;
             }
             if (msg.CountOf("id") != expected) continue;
-            if (msg.TryGetProperty("error", out _) || !msg.TryGetProperty("result", out var result))
-                throw new InvalidDataException(T("ACP 拒绝请求，检查客户端登录、模型或版本。", "ACP request rejected. Check login, model or client version."));
+            if (msg.TryGetProperty("error", out var error) || !msg.TryGetProperty("result", out var result))
+            {
+                // Only show known classifications. Raw errors may echo a prompt or a credential.
+                string stage = expected switch
+                {
+                    1 => T("初始化", "initialization"), 2 => T("创建会话", "session creation"),
+                    3 => T("切换模型", "model selection"), 5 => T("设置推理强度", "effort selection"),
+                    _ => T("执行任务", "task execution")
+                };
+                string detail = error.ValueKind == JsonValueKind.Object ? error.Text("message") : "";
+                string help = detail.Contains("authentication", StringComparison.OrdinalIgnoreCase) ||
+                    detail.Contains("invalid api key", StringComparison.OrdinalIgnoreCase) ||
+                    detail.Contains("unauthorized", StringComparison.OrdinalIgnoreCase)
+                    ? T("请核对所选模型对应的账户登录或 API 密钥。", "Check the account or API key for the selected model.")
+                    : expected is 3 or 5 ? T("请重新读取型号与支持的档位。", "Refresh the model list and supported levels.")
+                    : T("请检查客户端的错误记录和当前模型配置。", "Check the client log and current model configuration.");
+                throw new InvalidDataException(T($"ACP 在{stage}时拒绝请求。", $"ACP rejected {stage}. ") + help);
+            }
             switch (expected)
             {
                 case 1:
@@ -459,9 +485,20 @@ internal static class ProcessAdapter
                         trace.Report(result.Text("model"), ModelEvidence.ClientResult, "session/prompt.model");
                         trace.Version(result, "session/prompt.");
                     }
-                    if (result.Text("stopReason") != "end_turn" || text.Length == 0)
+                    if (result.Text("stopReason") != "end_turn")
                         throw new InvalidDataException(T("ACP 没有返回完整答复。", "ACP did not return a complete answer."));
-                    return new Output(text.ToString(), trace?.Data.ReportedModel ?? reported, trace?.Data.InputTokens ?? 0, trace?.Data.OutputTokens ?? 0);
+                    string answer = text.ToString();
+                    if (string.IsNullOrWhiteSpace(answer))
+                    {
+                        if (imagePng == null && sawImage)
+                            throw new InvalidDataException(T("ACP 返回的图片无效或过大，请提供 4 MB 以内的 PNG 或 JPEG。",
+                                "Invalid or oversized ACP image. Use PNG or JPEG up to 4 MB."));
+                        if (imagePng == null)
+                            throw new InvalidDataException(T("ACP 没有返回完整答复。", "ACP did not return a complete answer."));
+                        answer = request.Chinese ? "成员已返回图片。" : "Image received from agent.";
+                    }
+                    return new Output(answer, trace?.Data.ReportedModel ?? reported, trace?.Data.InputTokens ?? 0, trace?.Data.OutputTokens ?? 0)
+                        { ImagePng = imagePng };
             }
         }
         throw new InvalidDataException(T("ACP 连接提前结束。", "ACP connection closed early."));

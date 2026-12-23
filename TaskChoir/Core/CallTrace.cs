@@ -102,6 +102,11 @@ internal sealed record CallFacts
         (ReportedEffort == null || ModelOptions.Known(ReportedEffort)) &&
         Enum.IsDefined(ModelSource) && Providers.Get(Adapter) != null;
     internal static string Digest(string answer) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(answer)));
+    // Text-only receipts keep their original digest. Bind a native image and
+    // its caption to the same receipt without copying pixels into the log.
+    internal static string ReplyDigest(Part part) => ReplyDigest(part.Answer, part.ImagePng);
+    internal static string ReplyDigest(string answer, byte[]? image) => image == null ? Digest(answer) :
+        Digest("png-v1:" + Digest(answer) + ":" + Convert.ToHexStringLower(SHA256.HashData(image)));
 }
 
 // Worker threads replace immutable snapshots. The UI, encrypted history writer
@@ -233,14 +238,14 @@ internal sealed class CallTrace
         if (f.Submitted != null && f.FirstTextAt == null) return CallIssue.MissingReply;
         return CallIssue.Other;
     }
-    public void Complete(Step status, string answer, string challenge, Exception? failure = null)
+    public void Complete(Step status, string answer, string challenge, Exception? failure = null, byte[]? image = null)
     {
         Data = Data with
         {
             Finished = DateTimeOffset.UtcNow,
             End = status switch { Step.Done => CallEnd.Completed, Step.Cancelled => CallEnd.Cancelled, _ => CallEnd.Failed },
             Issue = IssueFor(status, failure),
-            AnswerDigest = status == Step.Done ? CallFacts.Digest(answer) : null,
+            AnswerDigest = status == Step.Done ? CallFacts.ReplyDigest(answer, image) : null,
             ChallengeMatched = status == Step.Done && challenge.Length > 0 ? answer == challenge : null
         };
     }

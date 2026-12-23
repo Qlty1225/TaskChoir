@@ -114,7 +114,7 @@ try {
                     "team-choice-zh.png","team-profile-zh.png","file-leader-setup-zh.png","file-leader-auto-zh.png",
                     "file-exercise-zh.png","file-exercise-en.png","history-action-zh.png",
                     "model-picker-zh.png","model-picker-en.png","draft-preview-zh.png","team-models-zh.png","reader-zh.png","organized-history-zh.png","display-settings-zh.png","preflight-zh.png","recovery-zh.png","queue-hold-zh.png","office-preview-zh.png","export-word-zh.png","voice-zh.png","desk-answer-zh.png","voice-permission-zh.png","navigate-zh.png","delegate-scope-zh.png",
-                    "team-result-zh.png","workspace-goal-zh.png","team-live-zh.png","team-amend-zh.png") }
+                    "team-result-zh.png","workspace-goal-zh.png","team-live-zh.png","team-amend-zh.png","agent-artwork-zh.png") }
         foreach($item in $items){Copy-Item -LiteralPath (Join-Path $root "$dir/$item") -Destination $target}
     }
     $zip = Join-Path $out "$name.zip"

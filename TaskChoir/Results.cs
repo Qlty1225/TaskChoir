@@ -352,6 +352,8 @@ internal sealed partial class Workbench
             page.Children.Add(Overview(r));
             page.Children.Add(Space(12));
         }
+        if (!running && !r.InQueue && !r.Probe && r.Project == null)
+            ShowArtwork(page, r);
         if (r.Comparison != null)
         {
             page.Children.Add(PreferenceSummary(r, ballot));
@@ -552,7 +554,11 @@ internal sealed partial class Workbench
                     "Accepted from Codex history · Original receipt preserved"), 12, Mint, true, true));
                 list.Children.Add(Space(7));
             }
-            list.Children.Add(PagedText(p.Answer, 13.5, p.Phase == Phase.Synthesis ? 550 : 356));
+            if (!session.Probe && session.Project == null && !session.Active && p.Status == Step.Done &&
+                (p.Phase is Phase.Work or Phase.Synthesis or Phase.Refinement) && AgentArtwork.Parse(p.Answer) != null)
+                list.Children.Add(new Expander { Header = T("查看图片源码与说明", "Image source and notes"),
+                    Content = PagedText(p.Answer, 13.5, 356) });
+            else list.Children.Add(PagedText(p.Answer, 13.5, p.Phase == Phase.Synthesis ? 550 : 356));
             if (p.Latest is { } tokens && (tokens.InputTokens != null || tokens.OutputTokens != null))
             {
                 list.Children.Add(Space(10)); list.Children.Add(Txt($"↑ {tokens.InputTokens?.ToString("N0") ?? "—"}   ↓ {tokens.OutputTokens?.ToString("N0") ?? "—"}   tokens", 11.5, Muted));

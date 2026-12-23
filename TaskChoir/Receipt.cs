@@ -98,7 +98,7 @@ internal sealed partial class Workbench
             Field(T("采纳于", "Accepted at"), accepted.AcceptedAt.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss"));
             Field(T("采纳答复 SHA-256", "Accepted SHA-256"), accepted.Digest);
         }
-        if (f.AnswerDigest != null && row.Part.Latest?.Id == f.Id && CallFacts.Digest(row.Part.Answer) != f.AnswerDigest)
+        if (f.AnswerDigest != null && row.Part.Latest?.Id == f.Id && CallFacts.ReplyDigest(row.Part) != f.AnswerDigest)
             Note(T("当前答复与回执摘要不符，请检查原始记录。", "The current answer differs from its receipt. Check the original record."), true);
         if (tab == 0)
         {
@@ -228,7 +228,7 @@ internal sealed partial class Workbench
             }
             if (row.Part.Latest?.Id == f.Id && f.AnswerDigest != null)
             {
-                if (CallFacts.Digest(row.Part.Answer) == f.AnswerDigest)
+                if (CallFacts.ReplyDigest(row.Part) == f.AnswerDigest)
                     Message(T("收到的答复", "Reply") + "   ·   " + row.Part.Name, row.Part.Answer, Mint);
                 else Note(T("记录中的答复已变化，无法还原本次答复。", "Stored answer changed. The original reply is unavailable."), true);
             }
@@ -333,7 +333,7 @@ internal sealed partial class Workbench
             Field(T("答复 SHA-256", "Answer SHA-256"), f.AnswerDigest, copy: true);
             if (f.AnswerDigest != null && row.Part.Latest?.Id == f.Id)
             {
-                bool matches = CallFacts.Digest(row.Part.Answer) == f.AnswerDigest;
+                bool matches = CallFacts.ReplyDigest(row.Part) == f.AnswerDigest;
                 Field(T("当前答复", "Stored answer"), matches ? T("与记录的摘要一致", "Digest matches") : T("与记录的摘要不同", "Digest mismatch"));
             }
             Note(f.IsApi

@@ -125,7 +125,9 @@ internal sealed partial class Workbench
             if (summary)
             {
                 info.Children.Add(Space(9));
-                var preview = Txt(Short(first.Text, 130), 13.5, Ink, false, true);
+                bool image = first.Part.ImagePng != null || AgentArtwork.Parse(first.Text) != null;
+                var preview = Txt(image ? T("下方可查看、放大或保存图片。", "View, enlarge or save the image below.") :
+                    Short(first.Text, 130), 13.5, Ink, false, true);
                 preview.ToolTip = first.Title;
                 info.Children.Add(preview);
             }

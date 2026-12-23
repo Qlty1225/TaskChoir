@@ -43,7 +43,7 @@ internal static class UserFeedback
     private static bool CurrentAnswer(Session run, Part part) => !run.Offline && !run.Probe &&
         run.Parts.Contains(part) && part.Status == Step.Done && part.Adopted == null &&
         part.Latest is { HasReply: true, Valid: true } call && !string.IsNullOrWhiteSpace(part.Answer) &&
-        call.AnswerDigest == CallFacts.Digest(part.Answer);
+        call.AnswerDigest == CallFacts.ReplyDigest(part);
 
     internal static string Receipt(Part part)
     {

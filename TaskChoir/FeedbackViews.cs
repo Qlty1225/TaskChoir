@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using static TaskChoir.Ui;
 using static TaskChoir.Words;
@@ -30,8 +31,12 @@ internal sealed partial class Workbench
     {
         bool voting = UserFeedback.CanVote(run);
         bool working = run.Active || run.InQueue;
+        string warning = T("图片本身可能带有署名。", "An image may contain its creator’s signature.");
         string explanation = working
             ? T("全部完成后按随机顺序显示答复。你可以单独停止成员或延长等待。", "Replies appear in random order when everyone finishes. You can stop or extend individual calls.")
+            : voting && run.ImageRequested
+                ? T("图片按随机顺序展示。", "Images appear in random order. ") + warning +
+                    T("选择后揭晓成员和答复原文。", " Voting reveals the authors and their original replies.")
             : voting
                 ? T("按随机顺序展示原文。答复可能自报身份。偏好和采纳分开记录，选择后显示署名。",
                     "The original replies appear in random order. Text may identify an author. A preference reveals names and is separate from adoption.")
@@ -65,11 +70,34 @@ internal sealed partial class Workbench
             var part = run.Parts.Single(p => p.Id == ballot.Order[i]);
             char letter = (char)('A' + i);
             string label = T($"答复 {letter}", $"Reply {letter}");
-            var action = voting
+            var image = voting && run.ImageRequested ? AgentArtwork.Preview(part) : null;
+            var action = voting && (!run.ImageRequested || image != null)
                 ? (UIElement)Btn(T($"偏好 {letter}", $"Prefer {letter}"), () => Vote(Preference.Chosen, label, part.Id), style: "soft", small: true)
-                : Pill(part.Status.Caption());
+                : Pill(voting ? T("缺少图片", "Image missing") : part.Status.Caption());
             var card = Col(Spread(Txt(label, 15, Ink, true), action));
-            if (voting)
+            if (voting && run.ImageRequested)
+            {
+                // Captions, SVG markup and file paths may identify the author before the vote.
+                card.Children.Add(Space(12));
+                if (image != null)
+                {
+                    Image Picture(bool full)
+                    {
+                        var picture = new Image { Source = image, MaxHeight = full ? 1600 : 330,
+                            Name = full ? "BlindImagePreview" : "BlindImage" };
+                        AutomationProperties.SetName(picture, label);
+                        return picture;
+                    }
+                    card.Children.Add(Picture(false));
+                    card.Children.Add(Space(8));
+                    card.Children.Add(Btn(T($"放大图片 {letter}", $"Enlarge image {letter}"),
+                        () => Modal(label, Picture(true), Spread(Txt(warning, 12, Muted, false, true),
+                            Btn(T("关闭", "Close"), CancelDialog)), 950), "\uE8A7", "link", true));
+                }
+                else card.Children.Add(Txt(T("未收到可预览的图片。揭晓后可查看原文。",
+                    "No image to preview. Reveal the authors to read the original reply."), 14, Muted, false, true));
+            }
+            else if (voting)
             {
                 card.Children.Add(Space(12));
                 card.Children.Add(PagedText(part.Answer, 14, 330));

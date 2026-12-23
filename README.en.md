@@ -19,12 +19,12 @@ TaskChoir brings up to six agents into a native Windows desktop window. Write th
 
 ## Try it in a minute
 
-1. Download and extract [TaskChoir-1.0.0-win-x64.zip](https://github.com/Qlty1225/TaskChoir/releases/download/v1.0.0/TaskChoir-1.0.0-win-x64.zip). The Windows x64 build includes its .NET runtime. To build it from source, use the [Windows build instructions](#build-on-windows).
+1. Download and extract [TaskChoir-1.0.1-win-x64.zip](https://github.com/Qlty1225/TaskChoir/releases/download/v1.0.1/TaskChoir-1.0.1-win-x64.zip). The Windows x64 build includes its .NET runtime. To build it from source, use the [Windows build instructions](#build-on-windows).
 2. Open **TaskChoir.exe**. The lower-left selector shows the current language. Click it to choose **English** or **简体中文**. The app remembers your selection. Choose **Offline demo** in the top right, then **Run offline**.
 3. Compare the proposed C# patch, bug reproduction and regression checks. Click **Use next** on just the results you want. **Next round** opens an editable draft.
 4. For a live session, open **Connections** and set up your own tools or API keys. Review the recipients and permissions before sending.
 
-The built-in pagination exercise runs without a model, account, browser or network access. The desktop app starts no web server. The executable is unsigned. Compare the output of `Get-FileHash -Algorithm SHA256 .\TaskChoir-1.0.0-win-x64.zip` with the accompanying [SHA-256 checksum](https://github.com/Qlty1225/TaskChoir/releases/download/v1.0.0/TaskChoir-1.0.0-win-x64.zip.sha256).
+The built-in pagination exercise runs without a model, account, browser or network access. The desktop app starts no web server. The executable is unsigned. Compare the output of `Get-FileHash -Algorithm SHA256 .\TaskChoir-1.0.1-win-x64.zip` with the accompanying [SHA-256 checksum](https://github.com/Qlty1225/TaskChoir/releases/download/v1.0.1/TaskChoir-1.0.1-win-x64.zip.sha256).
 
 ### Drafts and quick navigation
 
@@ -172,6 +172,15 @@ Click a still preview to include an optional relative point of interest in the r
 **Navigate** rechecks the selected area on this device and inspects the target with Windows UI Automation. Depending on the application, you can choose focus, paging, expanding or collapsing a list, or selecting a tab. Inspect the target, then confirm one step within 30 seconds. TaskChoir rechecks the pixels, process, control identity, bounds and available actions. A completed step clears the old image. The verification frames and control data stay local.
 
 Move the assistant out of the way if it overlaps the area. Covered images have no live navigation. Password controls, changed images and unsupported controls can prevent a step. TaskChoir does not simulate clicks, text or keystrokes. A receiving application can react to focus and selection changes. Interrupt stops future actions. An already-issued step may have taken effect.
+
+## Ask an agent for an image
+
+Try “Draw a ranking chart of quarterly sales. Central sold 1,180 units, College 943, Riverside 860 and New Town 710.” Look for **Shared brief · Image**. Pick a single agent to draw it, or let the coordinator assign research and draw the final result. If you select a separate summary agent, that agent draws it. A manually reviewed text request in the desktop assistant can also return an image.
+
+- Enlarge and save a PNG from the session. Basic inline SVG replies also support SVG export. Switch between results when multiple agents draw independently. Viewing or saving makes no further calls.
+- Some ACP and API clients can also return embedded PNG or JPEG. Each drawing step keeps the first supported image as a PNG, up to 4 MB per image and 6 MB per session. TaskChoir does not follow paths or fetch links in the reply.
+- If no supported final image arrives, choose **Edit image request** to review a new draft. Your client still needs working credentials and a model that supports the requested output.
+- The session history setting applies to images. Save desktop assistant images before the next reply. Image exports are unencrypted. Check the evidence and any estimates yourself.
 
 ## Delegate a goal
 

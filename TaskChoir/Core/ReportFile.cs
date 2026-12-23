@@ -26,6 +26,22 @@ internal static class ReportFile
         if (!Path.IsPathFullyQualified(path) || !Path.GetExtension(path).Equals(format.Suffix(), StringComparison.OrdinalIgnoreCase) ||
             Path.GetFileName(path).Contains(':') || string.IsNullOrWhiteSpace(text))
             throw new InvalidDataException(T("请核对保存位置、文件扩展名和导出内容。", "Check the save location, extension and content."));
+        SaveBinary(path, format.Suffix(), output =>
+        {
+            if (format == ReportFormat.Word) WordReport.Write(output, text);
+            else
+            {
+                using var writer = new StreamWriter(output, new UTF8Encoding(false, true), leaveOpen: true);
+                if (format == ReportFormat.Html) Html(writer, text);
+                else writer.Write(text);
+            }
+        });
+    }
+
+    internal static void SaveBinary(string path, string extension, Action<Stream> write)
+    {
+        if (!Path.IsPathFullyQualified(path) || !Path.GetExtension(path).Equals(extension, StringComparison.OrdinalIgnoreCase) ||
+            Path.GetFileName(path).Contains(':')) throw new InvalidDataException(T("请检查文件路径。", "Check the destination."));
         path = Path.GetFullPath(path);
         bool exists = File.Exists(path);
         if (exists && (File.GetAttributes(path) & (FileAttributes.ReparsePoint | FileAttributes.ReadOnly)) != 0)
@@ -37,13 +53,7 @@ internal static class ReportFile
             using (var output = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
             {
                 created = true;
-                if (format == ReportFormat.Word) WordReport.Write(output, text);
-                else
-                {
-                    using var writer = new StreamWriter(output, new UTF8Encoding(false, true), leaveOpen: true);
-                    if (format == ReportFormat.Html) Html(writer, text);
-                    else writer.Write(text);
-                }
+                write(output);
                 output.Flush(true);
             }
             if (exists) File.Replace(temp, path, null);

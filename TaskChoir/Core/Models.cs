@@ -154,6 +154,9 @@ internal sealed class Part
     [JsonIgnore] public CallFacts? Latest => Calls.LastOrDefault()?.Data;
     public Step Status { get; set; } = Step.Queued;
     public string Answer { get; set; } = "";
+    internal const int ImageBudget = 6_000_000; // Across the session, before base64 and history encryption.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public byte[]? ImagePng { get; set; }
     public IncompleteReply? Unfinished { get; set; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public CallCheckpoint? Checkpoint { get; set; }
@@ -186,6 +189,8 @@ internal sealed class Session
     public required Flow Flow { get; init; }
     public required int Limit { get; init; }
     public bool Offline { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool ImageRequested { get; init; }
     public bool Chinese { get; init; }
     public bool ConfirmHandoffs { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -236,7 +241,13 @@ internal sealed class Session
     public string Status => SessionStatus.From(this).Caption;
 }
 
-internal sealed record Output(string Text, string Model = "", int Input = 0, int OutputTokens = 0);
+internal sealed record Output(string Text, string Model = "", int Input = 0, int OutputTokens = 0)
+{
+    [JsonIgnore] public byte[]? ImagePng { get; init; }
+}
 internal sealed record Request(Agent Agent, string Prompt, string Original, string Folder, bool Chinese,
-    CallTrace? Trace = null, [property: JsonIgnore] ScreenFrame? Frame = null);
+    CallTrace? Trace = null, [property: JsonIgnore] ScreenFrame? Frame = null)
+{
+    public bool ImageRequested { get; init; }
+}
 internal interface IRunner { Task<Output> Run(Request request, CancellationToken token); }

@@ -10,6 +10,7 @@ internal sealed partial class DeskPanel
 {
     private DeskProposal? submitted;
     private bool inspecting;
+    internal Func<string, string?>? SelectArtworkPath { private get; init; }
 
     private void Inspect(ScreenFrame frame)
     {
@@ -130,7 +131,7 @@ internal sealed partial class DeskPanel
             masking = false;
             var selected = choice();
             var plan = DeskProposal.Review(selected, setup.Folder, question.Text,
-                screen.Attached ? screen.Frame : null, previous.IsChecked == true ? talk.Last : null, screen.Reference);
+                screen.Attached ? screen.Frame : null, previous.IsChecked == true ? talk.Last : null, screen.Reference, allowArtwork: true);
             ShowReview(plan);
         }
         catch (Exception e)
@@ -230,7 +231,11 @@ internal sealed partial class DeskPanel
             screen.PointAt(plan.Frame, reply.Point);
             ContextOption(true);
             RenderReply();
-            Note(T("已完成。请先核对建议，再自行操作。", "Done. Check the guidance before acting."));
+            if (reply.Artwork != null)
+                Note(T("图片仅留在本轮对话中，需要保留请先保存 PNG。", "Save the PNG before the next reply to keep this image."));
+            else if (plan.ImageRequested)
+                Note(T("本次只收到文字。请要求成员直接返回完整图片。", "Text only. Ask the agent to return a complete image."), true);
+            else Note(T("已完成。请先核对建议，再自行操作。", "Done. Check the guidance before acting."));
             ReplyReady(reply);
         }
         catch (Exception ex)
@@ -284,8 +289,31 @@ internal sealed partial class DeskPanel
         response.Name = "DeskAnswer";
         var transfer = Btn(T("将答复带到协作台", "Move reply to workspace"), () => Transfer(last.Text), "\uE8A7", "link", true);
         transfer.IsEnabled = !Speaking && chat == null;
-        var card = Box(Col(Txt(Short(last.Question, 160), 12.5, Muted, false, true), Space(6), Rule(), Space(5),
-            header, Space(5), response, Space(7), transfer), White, 12, 13);
+        var body = Col(Txt(Short(last.Question, 160), 12.5, Muted, false, true), Space(6), Rule(), Space(5),
+            header, Space(5), response, Space(7));
+        if (last.Artwork is { } image)
+        {
+            play.Visibility = Visibility.Collapsed;
+            body.Children.Add(new Image { Source = image, Name = "AgentImage", MaxHeight = 360 });
+            body.Children.Add(Space(7));
+            body.Children.Add(Btn(T("保存 PNG", "Save PNG"), () =>
+            {
+                try
+                {
+                    var picker = new Microsoft.Win32.SaveFileDialog { FileName = "TaskChoir.png", DefaultExt = ".png",
+                        Filter = "PNG|*.png", OverwritePrompt = true, DereferenceLinks = false };
+                    if (Directory.Exists(last.Folder)) picker.InitialDirectory = last.Folder;
+                    string? file = SelectArtworkPath != null ? SelectArtworkPath(picker.FileName) :
+                        picker.ShowDialog(Window.GetWindow(this)) == true ? picker.FileName : null;
+                    if (file == null) return;
+                    NativeImage.Save(file, image);
+                    Note(T("图片已保存。", "Image saved."));
+                }
+                catch (Exception) { Note(T("保存失败。请检查文件名和文件夹写入权限。", "Could not save. Check the filename and folder permissions."), true); }
+            }, style: "main", small: true));
+        }
+        else body.Children.Add(transfer);
+        var card = Box(body, White, 12, 13);
         replies.Child = card;
         Dispatcher.BeginInvoke(() =>
         {

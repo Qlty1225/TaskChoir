@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.0.1](https://github.com/Qlty1225/TaskChoir/releases/tag/v1.0.1)
+
+- 让成员直接绘制图片。在协作台和桌面助手中预览，支持 PNG 导出及基础 SVG 另存。只收到文字时会提示缺图。盲选支持匿名看图，ACP 报错会指出失败阶段。
+- Preview agent drawings in the workspace and desktop assistant. Save PNG or supported SVG and identify missing images. ACP errors identify the failed stage without exposing raw responses.
+
 ## [1.0.0](https://github.com/Qlty1225/TaskChoir/releases/tag/v1.0.0)
 
 ### 首个公开版 · Windows x64

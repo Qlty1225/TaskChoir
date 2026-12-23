@@ -6,7 +6,8 @@ namespace TaskChoir;
 // Localized strings, paths, expectations and answers stay out of this field.
 internal enum SessionOutcome
 {
-    General, Assign, Continue, Unchecked, Accepted, Rejected, TakeOver, Recovery, Interrupted, NotSent, Applied, Restored
+    General, Assign, Continue, Unchecked, Accepted, Rejected, TakeOver, Recovery, Interrupted, NotSent, Applied, Restored,
+    ImageReady, ImageMissing
 }
 
 internal enum HistoryFilter { All, Action, Rejected, Passed, Applied, Restored }
@@ -17,7 +18,7 @@ internal readonly record struct SessionStatus(Step? StepStatus, SessionOutcome O
     {
         HistoryFilter.All => true,
         HistoryFilter.Action => StepStatus == Step.Waiting || Outcome is SessionOutcome.Assign or SessionOutcome.Continue or
-            SessionOutcome.Unchecked or SessionOutcome.TakeOver or SessionOutcome.Recovery or SessionOutcome.Interrupted or SessionOutcome.NotSent,
+            SessionOutcome.Unchecked or SessionOutcome.TakeOver or SessionOutcome.Recovery or SessionOutcome.Interrupted or SessionOutcome.NotSent or SessionOutcome.ImageMissing,
         HistoryFilter.Rejected => Outcome == SessionOutcome.Rejected,
         HistoryFilter.Passed => Outcome is SessionOutcome.Accepted or SessionOutcome.Applied or SessionOutcome.Restored,
         HistoryFilter.Applied => Outcome == SessionOutcome.Applied,
@@ -39,6 +40,12 @@ internal readonly record struct SessionStatus(Step? StepStatus, SessionOutcome O
             if (run.Parts.Any(p => ProjectRun.NeedsCheck(run, p))) return new(null, SessionOutcome.Unchecked);
             return run.Done ? new(Step.Done, SessionOutcome.Accepted) : new(null, SessionOutcome.Rejected);
         }
+        if (run.Done && run.ImageRequested && !run.Probe && run.Comparison == null)
+        {
+            bool ready = run.Parts.Any(p => AgentArtwork.ExpectsImage(run, p) &&
+                (p.ImagePng != null || AgentArtwork.Parse(p.Answer) != null));
+            return ready ? new(Step.Done, SessionOutcome.ImageReady) : new(null, SessionOutcome.ImageMissing);
+        }
         if (run.Done) return new(Step.Done);
         if (run.Coordinator != null && run.Parts.All(p => p.Status == Step.Done))
             return new(null, SessionOutcome.TakeOver);
@@ -54,6 +61,8 @@ internal readonly record struct SessionStatus(Step? StepStatus, SessionOutcome O
     internal string Caption => Outcome switch
     {
         SessionOutcome.Assign => T("待分工", "Needs assignments"),
+        SessionOutcome.ImageMissing => T("未收到可用图片", "Image missing"),
+        SessionOutcome.ImageReady => T("图片可预览", "Image ready"),
         SessionOutcome.Continue => T("待继续", "Ready to continue"),
         SessionOutcome.Unchecked => T("待验收", "Not verified"),
         SessionOutcome.Accepted => T("有通过方案", "Pass available"),

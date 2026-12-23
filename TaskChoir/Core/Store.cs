@@ -183,6 +183,16 @@ internal sealed class Store
                 r.Parts.Select(p => p.AgentId).Distinct().Count() != r.Parts.Count) ||
             r.Parts.Select(p => p.Id).Distinct().Count() != r.Parts.Count ||
             !string.Equals(Record(folder, r.Id), file, StringComparison.OrdinalIgnoreCase)) throw new InvalidDataException();
+        // A damaged image must not hide the rest of a readable session.
+        int remaining = Part.ImageBudget;
+        foreach (var step in r.Parts)
+        {
+            if (step.ImagePng is not { } data) continue;
+            if (step.Status != Step.Done || !AgentArtwork.ExpectsImage(r, step) ||
+                data.Length > remaining || !NativeImage.IsPng(data) ||
+                step.Latest is { } call && call.AnswerDigest != CallFacts.ReplyDigest(step)) step.ImagePng = null;
+            else remaining -= data.Length;
+        }
         if (!ModelChoice.Valid(r) || !ProjectWrite.Valid(r)) throw new InvalidDataException();
         if (r.Project != null ? !ProjectRun.Valid(r) : r.Baseline != null || r.Routing != null || r.Parts.Any(p => p.Proof != null || p.Verification != null || p.Judgement != null) ||
             (r.Coordinator != null ? !Director.Valid(r) :

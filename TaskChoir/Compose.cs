@@ -229,7 +229,9 @@ internal sealed partial class Workbench
             }
         }
         else actions.Children.Add(Btn(T("还原示例", "Reset"), () => field.Text = demoText = Offline.Sample, "\uE777", "quiet", true));
-        var caption = Txt(title, 13, Ink, true);
+        string Caption() => !sample && AgentArtwork.Requested(field.Text) ? T("共同任务 · Agent 出图", "Shared brief · Image") : title;
+        var caption = Txt(Caption(), 13, Ink, true);
+        field.TextChanged += (_, _) => caption.Text = Caption();
         var heading = Spread(Row(Symbol("\uE70F", 14, Violet), X(7)), caption, true);
         var line = Spread(heading, EditControls(field, counter));
         var clear = IconBtn("\uE894", T("清空输入", "Clear input"), () =>

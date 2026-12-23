@@ -79,6 +79,7 @@ internal static partial class Director
             Id = shell.Id, Created = shell.Created, Text = shell.Text, Folder = shell.Folder, Limit = shell.Limit,
             Flow = Flow.Parallel, ConfirmHandoffs = true, Storage = storage, Chinese = shell.Chinese,
             Choices = shell.Choices,
+            ImageRequested = shell.ImageRequested,
             Coordinator = config with { Binding = Binding(shell, config) }, AutoDispatch = automatic
         };
         run.Parts.Add(Make(config.Team, 0, Phase.Planning, team[0].Brief, []));
