@@ -4,6 +4,8 @@ using System.Text.Json;
 
 namespace TaskChoir;
 
+internal sealed class PrivateListBusyException(string message) : InvalidOperationException(message);
+
 // Share the same atomic, account-protected storage between drafts and personal
 // history labels. A distinct purpose for each file prevents cross-file reads.
 internal sealed class PrivateList<T>(string filePath, byte[] purpose, int byteLimit, Func<InvalidDataException> unreadable)
@@ -48,10 +50,18 @@ internal sealed class PrivateList<T>(string filePath, byte[] purpose, int byteLi
 
     internal void Update(string name, string busy, Action change)
     {
-        using var gate = new Mutex(false, @"Local\" + name);
+        // Replacement changes the file identity, so key the lock by the
+        // normalized destination, including a junction used as history root.
+        string target = Path.GetFullPath(filePath);
+        var parent = new DirectoryInfo(Path.GetDirectoryName(target)!);
+        if ((parent.Attributes & FileAttributes.ReparsePoint) != 0 && parent.Exists &&
+            parent.ResolveLinkTarget(true) is { } resolved)
+            target = Path.Combine(resolved.FullName, Path.GetFileName(target));
+        string scope = CallFacts.Digest(target.ToUpperInvariant());
+        using var gate = new Mutex(false, @"Local\" + name + "." + scope);
         try
         {
-            if (!gate.WaitOne(0)) throw new InvalidOperationException(busy);
+            if (!gate.WaitOne(0)) throw new PrivateListBusyException(busy);
         }
         catch (AbandonedMutexException) { }
         try { change(); }

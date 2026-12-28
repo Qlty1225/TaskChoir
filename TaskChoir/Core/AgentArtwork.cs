@@ -1,5 +1,7 @@
+using System.Buffers;
 using System.Globalization;
 using System.IO;
+using System.Runtime.CompilerServices;
 using System.Text;
 using System.Windows;
 using System.Windows.Media;
@@ -16,28 +18,46 @@ internal sealed class AgentArtwork
     private readonly List<Action<DrawingContext>> operations = [];
     private readonly double x, y, width, height;
     private readonly string source;
-    private int shapes;
+    private int shapes, spacedCharacters;
 
     internal static bool Requested(string text)
     {
         // Attachment text isn't a request to draw a new picture.
-        int attachment = text.IndexOf("\r\n\r\n[", StringComparison.Ordinal);
+        int attachment = AttachmentStart(text);
         if (attachment >= 0) text = text[..attachment];
+        // The format picker adds this label even to a plain-text briefing.
+        // It is not a verb asking an agent to draw a poster mentioned in notes.
+        text = text.Replace("输出要求：", "", StringComparison.Ordinal);
         bool Has(params string[] words) => words.Any(w => text.Contains(w, StringComparison.OrdinalIgnoreCase));
         if (Has("不要生成一张图", "不用生成图", "不要制作图", "只需文字", "只返回文字",
             "不要绘制", "不要做图", "不要做成图", "不需要画", "不用出图", "no image", "do not generate an image",
             "只要文字", "只给文字", "仅文字", "不要图", "不要画", "无需画", "不用画", "不出图", "无需出图",
             "不要出图", "不要生成图", "不需要图", "无需生成图", "不需要生成图", "只要代码", "text only",
-            "do not draw", "don't draw", "without images")) return false;
+            "无需制作图", "不需要制作图", "不用制作图", "无需做图", "不用做图", "不要作图", "不用作图", "无需作图",
+            "不需要出图", "不需要做图", "无需绘制", "不用绘制", "不必画", "不要生成海报", "不需要海报",
+            "do not draw", "don't draw", "without images", "do not create an image", "no charts", "no graphics")) return false;
         if (Has("做成图", "图片排行", "排行榜图", "排行榜的图", "做个图", "做张图", "做一张图", "画一张",
             "画一幅", "画个", "画张", "画出", "画图", "绘图", "出图", "生成图片", "生成一张图", "绘制图",
             "可视化图", "draw a ", "draw an ", "generate an image", "create an image", "make an image")) return true;
-        bool visual = Has("图", "海报", "插画", "svg", "infographic", "poster", "chart", "diagram", "illustration");
-        if (!visual || Has("图书", "意图", "企图", "视图", "图像识别", "截图里", "图中的", "如图", "图中代码")) return false;
+        // Remove an incidental use of 图, not a genuine chart request elsewhere
+        // in the same brief (e.g. a library's monthly circulation chart).
+        if (text.Contains('图'))
+            foreach (var word in NonDrawingTerms)
+                text = text.Replace(word, " ", StringComparison.Ordinal);
+        if (!Has("图", "海报", "插画", "svg", "infographic", "poster", "chart", "diagram", "illustration")) return false;
         return Has("生成", "制作", "设计", "创作", "给我", "帮我画", "绘制", "交付", "输出", "做个", "做一",
             "做成", "做张", "create ", "make ", "generate ", "draw ", "design ", "render ") ||
             Has("排行", "排名", "榜单", "条形图", "柱状图", "折线图", "饼图", "信息图", "流程图", "架构图",
                 "bar chart", "pie chart", "ranking chart", "infographic") && !Has("解释", "分析这", "解读", "修改代码", "explain ");
+    }
+
+    private static readonly string[] NonDrawingTerms = ["图书", "意图", "企图", "视图", "图像识别", "截图里", "图中的", "如图", "图中代码"];
+
+    internal static int AttachmentStart(string text)
+    {
+        int win = text.IndexOf("\r\n\r\n[", StringComparison.Ordinal);
+        int lf = text.IndexOf("\n\n[", StringComparison.Ordinal);
+        return win < 0 ? lf : lf < 0 ? win : Math.Min(win, lf);
     }
 
     internal static bool ExpectsImage(Session run, Part part) =>
@@ -49,7 +69,7 @@ internal sealed class AgentArtwork
     internal static (int Ready, int Expected) CountImages(Session run)
     {
         var expected = run.Parts.Where(p => ExpectsImage(run, p)).ToArray();
-        return (expected.Count(p => p.Status == Step.Done && (p.ImagePng != null || Parse(p.Answer) != null)), expected.Length);
+        return (expected.Count(p => p.Status == Step.Done && HasImage(p)), expected.Length);
     }
 
     internal static string Instruction(Session run, Part part)
@@ -73,33 +93,31 @@ internal sealed class AgentArtwork
             "\nDesign and draw the finished image yourself. If your reply supports an embedded PNG or JPEG, return it directly. Otherwise include one inline SVG. A plan, path, link or tutorial is insufficient. Use <svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 1200 900\"> with adjustable height. Only rect, circle, ellipse, line, path, text and g. Numeric coordinates, #RRGGBB colors, font-size and separate text elements for lines. No styles, transforms, scripts, references, gradients or images. Avoid overlap. Label estimates, methods and sources. Explain missing evidence instead of inventing facts.";
     }
 
-    // For display and narration, keep the notes outside a supported drawing.
-    // The task still owns the complete original text for export and audit.
+    // A reply has one validated drawing and two untouched text regions.
+    // Share the result across captions, cards, follow-ups and exports, but
+    // let it expire with the immutable source string.
+    internal sealed record InlineDrawing(AgentArtwork Art, string Before, string After);
+    private static readonly ConditionalWeakTable<string, Lazy<InlineDrawing?>> parsed = new();
+
+    internal static InlineDrawing? Inline(string reply)
+    {
+        if (string.IsNullOrEmpty(reply) || !reply.Contains("<svg", StringComparison.Ordinal)) return null;
+        return parsed.GetValue(reply, static text => new(() => ReadInline(text))).Value;
+    }
+
     internal static string Caption(string reply)
     {
         if (InlineArtwork.ContainsData(reply)) return "";
-        int start = reply.IndexOf("<svg", StringComparison.OrdinalIgnoreCase);
-        if (start < 0) return reply.Trim();
-        int end = reply.IndexOf("</svg>", start, StringComparison.OrdinalIgnoreCase);
-        if (end < 0) return "";
-        var before = reply[..start].TrimEnd();
-        var after = reply[(end + 6)..].TrimStart();
-        if (after.Contains("<svg", StringComparison.OrdinalIgnoreCase)) return "";
-        foreach (var fence in new[] { "```svg", "```xml", "```html", "```" })
-        {
-            if (!before.EndsWith(fence, StringComparison.OrdinalIgnoreCase)) continue;
-            before = before[..^fence.Length].TrimEnd();
-            if (after.StartsWith("```", StringComparison.Ordinal)) after = after[3..].TrimStart();
-            break;
-        }
-        return (before + "\n" + after).Trim();
+        return Inline(reply) is { } drawing
+            ? (drawing.Before + "\n" + drawing.After).Trim() : reply.Trim();
     }
 
-    internal static AgentArtwork? Parse(string reply)
+    internal static AgentArtwork? Parse(string reply) =>
+        reply is { Length: <= TextLimits.Answer } ? Inline(reply)?.Art : null;
+
+    private static InlineDrawing? ReadInline(string reply)
     {
-        if (string.IsNullOrEmpty(reply) || reply.Length > TextLimits.Answer) return null;
         int start = reply.IndexOf("<svg", StringComparison.Ordinal);
-        if (start < 0) return null;
         // An introduction can mention the literal tag, e.g. "以下是 <svg> 图".
         // Only skip bare tokens followed by prose. Never retry after parsing
         // an attributed root, child markup or an invalid/unsafe document.
@@ -111,10 +129,30 @@ internal sealed class AgentArtwork
             start = next;
         }
         int end = reply.IndexOf("</svg>", start, StringComparison.Ordinal);
-        if (end < 0) return null;
+        if (end < 0 || end + 6 - start > TextLimits.Answer ||
+            reply.IndexOf("<svg", end + 6, StringComparison.OrdinalIgnoreCase) >= 0) return null;
+        end += 6;
+        string before = reply[..start].TrimEnd(), after = reply[end..].TrimStart();
+        int line = Math.Max(before.LastIndexOf('\n'), before.LastIndexOf('\r')) + 1;
+        string opening = before[line..].Trim();
+        if (opening.Length >= 3 && opening[0] is '~' or (char)96)
+        {
+            int count = 1;
+            while (count < opening.Length && opening[count] == opening[0]) count++;
+            int newline = after.AsSpan().IndexOfAny('\r', '\n');
+            string closing = (newline < 0 ? after : after[..newline]).TrimEnd();
+            if (count >= 3 && opening[count..].Trim().ToLowerInvariant() is "" or "svg" or "xml" or "html" &&
+                closing.Length >= count && closing.All(c => c == opening[0]))
+            {
+                before = before[..line].TrimEnd();
+                after = after[closing.Length..].TrimStart();
+            }
+        }
+        // An audit or source-code fence surrounding a figure is literal.
+        if (PaperLayout.InCode(before)) return null;
         try
         {
-            string markup = reply[start..(end + 6)];
+            string markup = reply[start..end];
             var settings = new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null,
                 MaxCharactersInDocument = TextLimits.Answer, IgnoreComments = true };
             using var reader = XmlReader.Create(new StringReader(markup), settings);
@@ -137,10 +175,10 @@ internal sealed class AgentArtwork
                     if (paint.Value.Contains('(')) paint.Value = StyleValue(paint.Name.LocalName, paint.Value.Trim());
             }
             var image = new AgentArtwork(root);
-            return image.visible ? image : null;
+            return image.visible && image.HasPixels() ? new(image, before, after) : null;
         }
         catch (Exception e) when (e is XmlException or FormatException or InvalidDataException or ArgumentException
-            or OverflowException or InvalidOperationException or NotSupportedException) { return null; }
+            or OverflowException or InvalidOperationException or NotSupportedException or System.Runtime.InteropServices.COMException) { return null; }
     }
 
     private bool visible;
@@ -192,6 +230,7 @@ internal sealed class AgentArtwork
         bool valid = name switch
         {
             "font-size" => Number(value) is >= 1 and <= 512,
+            "letter-spacing" => value == "normal" || Number(value) is >= -16 and <= 16,
             "stroke-width" => Number(value) is >= 0 and <= 256,
             "font-weight" => value is "normal" or "bold" or "100" or "200" or "300" or "400" or "500" or "600" or "700" or "800" or "900",
             "text-anchor" => value is "start" or "middle" or "end",
@@ -279,8 +318,13 @@ internal sealed class AgentArtwork
             "x1" or "x2" or "y1" or "y2" or "cx" or "cy" or "r" or "rx" or "ry" or "d" or "fill" or "stroke" or
             "stroke-width" or "font-family" or "font-size" or "font-weight" or "text-anchor" or "opacity" or "id" or
             "fill-opacity" or "stroke-opacity" or "stroke-linecap" or "stroke-linejoin" or "points" or "transform" or
-            "role" or "aria-label" or "version") || a.Value.Contains("url(", StringComparison.OrdinalIgnoreCase)))
+            "role" or "aria-label" or "version" or "letter-spacing" or "lang") || a.Value.Contains("url(", StringComparison.OrdinalIgnoreCase)))
             throw new InvalidDataException();
+        if (node.Attribute("lang") is { Value: var language } &&
+            (language.Length is 0 or > 63 || !char.IsAsciiLetter(language[0]) ||
+             language.Split('-').Any(s => s.Length is 0 or > 8 || !s.All(char.IsAsciiLetterOrDigit))))
+            throw new InvalidDataException();
+        if (node.Attribute("letter-spacing") is { } spacing) StyleValue("letter-spacing", spacing.Value.Trim());
         if (node.HasElements && tag is not ("svg" or "g")) throw new InvalidDataException();
         string Attr(string name, string fallback) => node.AncestorsAndSelf().Attributes(name).FirstOrDefault()?.Value ?? fallback;
         double N(string name, double fallback = 0)
@@ -334,8 +378,8 @@ internal sealed class AgentArtwork
             bool Paints(SolidColorBrush? color) => color != null && color.Color.A * color.Opacity * effectiveAlpha >= 0.5;
             bool solid = Paints(fill);
             bool outline = pen is { Thickness: > 0 } && Paints(stroke);
-            // History indexing may run on a worker thread. Check geometry
-            // without allocating bitmaps or touching the visual tree.
+            // Cheap rejection only. Intersecting bounds are not proof that
+            // the rendered shape has any visible pixels inside the viewport.
             void Mark(Rect bounds, bool area, bool canStroke = true)
             {
                 if (visible || !((solid && area) || (outline && canStroke))) return;
@@ -394,17 +438,14 @@ internal sealed class AgentArtwork
                     if (size is < 1 or > 512) throw new InvalidDataException();
                     bool bold = Attr("font-weight", "400") is "bold" or "600" or "700" or "800" or "900";
                     string anchor = Attr("text-anchor", "start");
-                    double estimate = size * content.Length;
+                    string tracking = Attr("letter-spacing", "normal").Trim().ToLowerInvariant();
+                    double gap = tracking == "normal" ? 0 : Number(tracking);
+                    if (gap != 0 && (gap < -size / 2 || (spacedCharacters += content.Length) > 4096))
+                        throw new InvalidDataException();
+                    double estimate = size * content.Length + gap * (content.Length - 1);
                     double left = point.X - (anchor == "middle" ? estimate / 2 : anchor == "end" ? estimate : 0);
                     Mark(new Rect(left, point.Y - size, estimate, size * 1.3), true, false);
-                    operations.Add(dc =>
-                    {
-                        var ft = new FormattedText(content, CultureInfo.InvariantCulture, FlowDirection.LeftToRight,
-                            new Typeface(new FontFamily("Segoe UI, Microsoft YaHei UI"), FontStyles.Normal,
-                            bold ? FontWeights.Bold : FontWeights.Normal, FontStretches.Normal), size, fill, 1);
-                        double shift = anchor == "middle" ? ft.Width / 2 : anchor == "end" ? ft.Width : 0;
-                        dc.DrawText(ft, new Point(point.X - shift, point.Y - ft.Baseline));
-                    });
+                    operations.Add(dc => DrawLabel(dc, content, point, size, bold, fill, anchor, gap));
                     break;
                 default: throw new InvalidDataException();
             }
@@ -412,6 +453,36 @@ internal sealed class AgentArtwork
         if (alpha < 1) operations.Add(dc => dc.Pop());
         if (translated) operations.Add(dc => dc.Pop());
     }
+
+    private static void DrawLabel(DrawingContext dc, string content, Point at, double size, bool bold,
+        Brush fill, string anchor, double gap)
+    {
+        var face = new Typeface(new FontFamily("Segoe UI, Microsoft YaHei UI"), FontStyles.Normal,
+            bold ? FontWeights.Bold : FontWeights.Normal, FontStretches.Normal);
+        FormattedText Shape(string value) => new(value, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, face, size, fill, 1);
+        double Origin(double extent) => at.X - (anchor == "middle" ? extent / 2 : anchor == "end" ? extent : 0);
+        if (gap == 0)
+        {
+            var label = Shape(content);
+            dc.DrawText(label, new Point(Origin(label.Width), at.Y - label.Baseline));
+            return;
+        }
+
+        // WPF has no letter spacing on FormattedText. Space text elements,
+        // not UTF-16 code units, and count actual spaces in the anchor width.
+        var elements = StringInfo.GetTextElementEnumerator(content);
+        var glyphs = new List<FormattedText>();
+        while (elements.MoveNext()) glyphs.Add(Shape(elements.GetTextElement()));
+        double left = Origin(glyphs.Sum(g => g.WidthIncludingTrailingWhitespace) + gap * (glyphs.Count - 1));
+        foreach (var glyph in glyphs)
+        {
+            dc.DrawText(glyph, new Point(left, at.Y - glyph.Baseline));
+            left += glyph.WidthIncludingTrailingWhitespace + gap;
+        }
+    }
+
+    internal static bool HasImage(Part part) =>
+        part.ImagePng is { } bytes && NativeImage.Open(bytes) != null || Parse(part.Answer) != null;
 
     internal static BitmapSource? Preview(Part part)
     {
@@ -423,12 +494,56 @@ internal sealed class AgentArtwork
     {
         try { return Draw(); }
         catch (Exception e) when (e is ArgumentException or InvalidOperationException or FormatException
-            or NotSupportedException or OverflowException or System.Runtime.InteropServices.COMException) { return null; }
+            or InvalidDataException or NotSupportedException or OverflowException or System.Runtime.InteropServices.COMException) { return null; }
+    }
+
+    // Cache only visibility by normalized content and output dimensions.
+    // Renderer code is fixed for this process. Bitmap memory stays reclaimable.
+    private static readonly Dictionary<(string Hash, int Width, int Height), bool> pixelChecks = [];
+    private WeakReference<BitmapSource>? preview;
+    private double Scale => Math.Min(2400 / Math.Max(width, height), Math.Max(1, 1200 / width));
+
+    private bool HasPixels()
+    {
+        var key = (CallFacts.Digest(source), (int)Math.Ceiling(width * Scale), (int)Math.Ceiling(height * Scale));
+        lock (pixelChecks)
+            if (pixelChecks.TryGetValue(key, out bool known)) return known;
+        bool shown;
+        try { _ = Draw(); shown = true; }
+        catch (InvalidDataException) { shown = false; }
+        lock (pixelChecks)
+        {
+            if (pixelChecks.Count >= 256) pixelChecks.Clear();
+            pixelChecks[key] = shown;
+        }
+        return shown;
+    }
+
+    private static bool HasAlpha(BitmapSource image)
+    {
+        // RenderTargetBitmap uses premultiplied BGRA. Accept even a single
+        // antialiased edge pixel. Never allocate a second full-size raster.
+        const int rows = 32;
+        int stride = image.PixelWidth * 4;
+        var buffer = ArrayPool<byte>.Shared.Rent(rows * stride);
+        try
+        {
+            for (int y = 0; y < image.PixelHeight; y += rows)
+            {
+                int count = Math.Min(rows, image.PixelHeight - y);
+                image.CopyPixels(new Int32Rect(0, y, image.PixelWidth, count), buffer, stride, 0);
+                for (int i = 3; i < count * stride; i += 4)
+                    if (buffer[i] != 0) return true;
+            }
+            return false;
+        }
+        finally { ArrayPool<byte>.Shared.Return(buffer, clearArray: true); }
     }
 
     internal BitmapSource Draw()
     {
-        double scale = Math.Min(2400 / Math.Max(width, height), Math.Max(1, 1200 / width));
+        if (preview?.TryGetTarget(out var cached) == true) return cached;
+        double scale = Scale;
         var visual = new DrawingVisual();
         using (var dc = visual.RenderOpen())
         {
@@ -439,6 +554,8 @@ internal sealed class AgentArtwork
         var bitmap = new RenderTargetBitmap((int)Math.Ceiling(width * scale), (int)Math.Ceiling(height * scale), 96, 96, PixelFormats.Pbgra32);
         bitmap.Render(visual);
         bitmap.Freeze();
+        if (!HasAlpha(bitmap)) throw new InvalidDataException();
+        preview = new(bitmap);
         return bitmap;
     }
 

@@ -84,15 +84,19 @@ internal static class ReportFile
             h2{font-size:1.36em;color:#4639ab}h3{font-size:1.12em}main>:first-child{margin-top:0}
             p,blockquote,pre,td,th{white-space:pre-wrap}p{margin:.38em 0}.bullet{padding-left:1.3em;text-indent:-1.3em}
             blockquote{border-left:3px solid #6554d9;padding:.4em 1em;margin:.7em 0;background:#f6f5ff}
+            .equation{color:#343265;background:#f5f6fc;padding:.25em .75em;font-variant-numeric:tabular-nums}
             hr{border:0;border-top:1px solid #d9deeb;margin:1.4em 0}
             pre,code{font: .92em/1.55 Consolas,monospace;background:#f2f4f9;border-radius:5px}
             code{padding:.05em .25em}pre{padding:1em;margin:.75em 0;tab-size:4}
             table{width:100%;border-collapse:collapse;margin:1em 0;font-size:.95em;font-variant-numeric:tabular-nums}
+            .wide{overflow-x:auto;margin:1em 0}.wide table{display:table;margin:0}
+            .wide th,.wide td{min-width:6em}.wide th:first-child,.wide td:first-child{position:sticky;left:0;background:#f2f1ff}
             .right{text-align:right}.center{text-align:center}
             th,td{border:1px solid #dce0ec;text-align:left;padding:.52em .75em;vertical-align:top}
             th{background:#ece9ff;color:#352d80}tbody tr:nth-child(even){background:#f8f9fc}tr{break-inside:avoid}
             @media(max-width:900px){main{margin:0;border-radius:0}table{display:block;overflow-x:auto}}
             @media print{body{background:white;font-size:11pt}main{margin:0;padding:0;box-shadow:none;border:0}table{display:table}}
+            @media print{.wide{overflow:visible}.wide table{font-size:9pt}.wide th,.wide td{min-width:0;padding:.3em}.wide th:first-child,.wide td:first-child{position:static}}
             </style>
             </head>
             <body><main>
@@ -137,6 +141,7 @@ internal static class ReportFile
             if (code) { output.WriteLine("</pre>"); code = false; }
             if (block.Cells is { } rows)
             {
+                if (block.Wide) output.WriteLine("<div class=\"wide\" tabindex=\"0\">");
                 output.WriteLine("<table><thead>");
                 for (int r = 0; r < rows.Length; r++)
                 {
@@ -153,6 +158,7 @@ internal static class ReportFile
                     output.WriteLine("</tr>");
                 }
                 output.WriteLine(rows.Length == 1 ? "</thead></table>" : "</tbody></table>");
+                if (block.Wide) output.WriteLine("</div>");
                 continue;
             }
             if (block.Kind == PaperKind.Rule) { output.WriteLine("<hr>"); continue; }
@@ -161,7 +167,12 @@ internal static class ReportFile
                 PaperKind.Title => "h1", PaperKind.Section => "h2", PaperKind.Subheading => "h3",
                 PaperKind.Quote => "blockquote", _ => "p"
             };
-            output.Write(block.Kind == PaperKind.Bullet ? """<p class="bullet">""" : "<" + tag + ">");
+            output.Write(block.Kind switch
+            {
+                PaperKind.Bullet => """<p class="bullet">""",
+                PaperKind.Equation => """<p class="equation">""",
+                _ => "<" + tag + ">"
+            });
             if (block.Text.Length == 0) output.Write("<br>"); else Inline(block.Text);
             output.WriteLine("</" + tag + ">");
         }

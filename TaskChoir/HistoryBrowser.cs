@@ -152,6 +152,13 @@ internal sealed partial class Workbench
                 }
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested) { return; }
+            catch (HistoryBusyException)
+            {
+                if (token.IsCancellationRequested) return;
+                rows.Children.Clear();
+                rows.Children.Add(Btn(T("索引正忙，重新加载记录", "Index busy. Reload history"), () => Filter(), style: "soft"));
+                return;
+            }
             catch (Exception)
             {
                 if (token.IsCancellationRequested) return;

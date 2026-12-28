@@ -131,9 +131,7 @@ internal static class ProcessAdapter
             if (request.Agent.IsAcp)
             {
                 var output = await SpeakAcp(process.StandardOutput, process.StandardInput, request, token);
-                process.StandardInput.Close();
-                await Task.WhenAny(process.WaitForExitAsync(token), Task.Delay(700, token));
-                token.ThrowIfCancellationRequested();
+                await FinishClient(process, token, completedTurn: true);
                 return output;
             }
             var read = ReadOutput(process.StandardOutput, token, trace);
@@ -151,7 +149,7 @@ internal static class ProcessAdapter
         catch (Exception) when (token.IsCancellationRequested) { throw new OperationCanceledException(token); }
         finally
         {
-            if (trace != null && process.HasExited) trace.Data = trace.Data with { ExitCode = process.ExitCode };
+            if (trace != null && process.HasExited) trace.Update(f => f with { ExitCode = process.ExitCode });
             Stop(process);
             if (trace is { Data.KeepNative: true, Data.Adapter: Adapter.Codex }) CodexRecord.Observe(trace, decoded?.Text);
         }
@@ -286,6 +284,28 @@ internal static class ProcessAdapter
             throw new InvalidDataException(T("缺少完整的 Codex 答复。", "Missing completed Codex answer."));
         trace?.TextReceived();
         return new Output(answer, model, input, output);
+    }
+
+    // The protocol result is final. A client can still flush notifications or
+    // diagnostics before exiting. Keep that pipe flowing, without adding bytes
+    // to the answer or retaining them in the receipt. The caller stops any
+    // lingering process after recording only an exit code it actually observed.
+    internal static async Task FinishClient(Process process, CancellationToken token, bool completedTurn = false)
+    {
+        process.StandardInput.Close();
+        token.ThrowIfCancellationRequested();
+        if (process.HasExited) return;
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+        // Under load several workers may be tearing down together. Give an
+        // acknowledged turn a bounded grace period. A user stop or the call's
+        // own deadline always takes precedence, including while pipes drain.
+        deadline.CancelAfter(TimeSpan.FromSeconds(completedTurn ? 8 : 2.5));
+        _ = process.StandardOutput.BaseStream.CopyToAsync(Stream.Null, deadline.Token)
+            .ContinueWith(t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
+        try { await process.WaitForExitAsync(deadline.Token).ConfigureAwait(false); }
+        catch (OperationCanceledException) when (!token.IsCancellationRequested && deadline.IsCancellationRequested) { }
+        finally { deadline.Cancel(); }
+        token.ThrowIfCancellationRequested();
     }
 
     internal static void Stop(Process p)

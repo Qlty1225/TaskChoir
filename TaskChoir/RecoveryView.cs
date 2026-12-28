@@ -9,7 +9,7 @@ namespace TaskChoir;
 internal sealed partial class Workbench
 {
     private static bool CanRetry(Session run, Part part) =>
-        !run.Probe && !run.Active && !run.InQueue && run.Parts.Contains(part) &&
+        !run.Probe && !run.SaveFailed && !run.Active && !run.InQueue && run.Parts.Contains(part) &&
         part.Status is Step.Cancelled or Step.Failed && Conductor.Sources(run, part).All(s => s.Status == Step.Done);
 
     private static bool CanResumeAfterRetry(Session run) => run.Revision == null && run.Project == null &&
@@ -59,6 +59,8 @@ internal sealed partial class Workbench
 
     private static string RecoveryReason(Session run, Part step)
     {
+        if (step.SubmissionUncertain) return T("提交状态待核查。请先检查客户端和上游记录，避免重复发送。",
+            "Submission uncertain. Check client and provider history before resending.");
         if (step.QueuedAtExit && step.Calls.Count == 0) return T("上次退出时仍在排队，没有发送。", "This was queued at exit and was never sent.");
         if (run.Probe && step.Latest?.ChallengeMatched == false)
             return T("返回的校验码不一致。请先检查原答复和所选模型。", "The reply did not match the test code. Inspect the reply and model.");

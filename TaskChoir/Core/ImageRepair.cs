@@ -77,7 +77,7 @@ internal sealed record ImageRepair(string SourceId, string SourcePart, string Pr
     internal static Session Create(Session source, Part target, Agent? current)
     {
         var member = OriginalArtist(source, target, current);
-        if (target.ImagePng != null || AgentArtwork.Parse(target.Answer) != null) throw Changed();
+        if (AgentArtwork.HasImage(target)) throw Changed();
         if (source.Repair is { Editing: true } edit)
         {
             // A path-only answer to an edit must not displace the artwork or the edit instructions.

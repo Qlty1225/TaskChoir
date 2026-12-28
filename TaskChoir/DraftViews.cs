@@ -77,15 +77,39 @@ internal sealed partial class Workbench
             content.Children.Add(Space(8));
             content.Children.Add(Txt(T("记录目录已改变。将在此处另存一份。", "History folder changed. A new copy will be saved here."), 13, Violet, true, true));
         }
-        void Write(bool overwrite) => Safe(() =>
+        bool writing = false;
+        async void Write(bool overwrite)
         {
-            work.Source = book.Save(title.Text, CaptureDraft(work), overwrite ? previous : null);
-            work.SourceFile = book.FilePath;
-            CloseDialog();
-            if (after != null) { after(); return; }
-            if (view == View.Compose) Draw(true);
-            Notify(T("已保存到草稿箱", "Draft saved") + "  ·  " + work.Source.Title);
-        });
+            if (writing) return;
+            writing = true;
+            var dialog = layer.Child;
+            try
+            {
+                var value = CaptureDraft(work);
+                title.IsReadOnly = true;
+                for (int attempt = 0; ; attempt++)
+                {
+                    try
+                    {
+                        work.Source = book.Save(title.Text, value, overwrite ? previous : null);
+                        break;
+                    }
+                    catch (PrivateListBusyException) when (attempt < 4)
+                    {
+                        await Task.Delay(25 << attempt);
+                        // A closed or replaced dialog cancels the pending save.
+                        if (dialog != layer.Child) return;
+                    }
+                }
+                work.SourceFile = book.FilePath;
+                CloseDialog();
+                if (after != null) { after(); return; }
+                if (view == View.Compose) Draw(true);
+                Notify(T("已保存到草稿箱", "Draft saved") + "  ·  " + work.Source.Title);
+            }
+            catch (Exception e) { ShowError(e); }
+            finally { title.IsReadOnly = false; writing = false; }
+        }
         var cancel = Btn(T("取消", "Cancel"), CancelDialog, style: "quiet");
         var save = Btn(previous == null ? T("保存", "Save") : T("更新草稿", "Update draft"), () => Write(true), style: "main");
         title.PreviewKeyDown += (_, e) => { if (e.Key == Key.Enter) { e.Handled = true; Write(true); } };

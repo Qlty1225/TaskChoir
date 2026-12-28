@@ -93,8 +93,11 @@ internal static partial class Checks
                 "English queue positions and arrows use the same ordering");
             await ui.Shot("queue-hold-small-en", 880, 570);
             await ui.Press("Resume queue"); Zh = true;
-            await ui.Until(() => queue.Active == second);
-            Check(queue.Active == second && !queue.Paused && !queue.Resume() && runner.Calls.Count == 2 && queue.Count == 1,
+            // Active is set before the client worker runs. Wait for both
+            // milestones, then check the exact count and request identity.
+            await ui.Until(() => queue.Active == second && runner.Calls.Count >= 2);
+            Check(queue.Active == second && !queue.Paused && !queue.Resume() && runner.Calls.Count == 2 &&
+                runner.Calls.Last().Original == second.Text && queue.Count == 1,
                 "resume starts exactly the first remaining job and cannot double start it");
             Check(queue.Pause() && queue.Resume() && queue.Pause(), "a repeated hold made before job completion is respected");
             gates[1].SetResult(); await ui.Until(() => queue.Active == null);

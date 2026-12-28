@@ -41,9 +41,10 @@ internal sealed record AttemptStats(int Count = 0, int Replies = 0, int Missing 
 // This is a disposable, derived index. Session JSON and its DPAPI envelope
 // remain authoritative. No brief body, answer, role text, path or partial is
 // serialized into the index. A short title is sufficient for the list.
-internal sealed class HistoryIndex : IDisposable
+internal sealed partial class HistoryIndex : IDisposable
 {
     private const int AppId = 0x54434831;
+    private const int OutcomeVersion = 3;
     private readonly HistoryDatabase db;
     private HistoryDatabase.Statement? insert, remove, removeCalls, addCall, stamp, legacy;
     private AttemptStats? dirty;
@@ -64,18 +65,18 @@ internal sealed class HistoryIndex : IDisposable
             new FileInfo(path).LinkTarget != null) throw new IOException("Index folder unavailable.");
     }
 
-    internal HistoryIndex(string path, bool write = false)
+    internal HistoryIndex(string path, bool write = false, bool interactive = false)
     {
         CheckPath(path, write);
         bool create = write && !File.Exists(path);
-        db = new HistoryDatabase(path, write);
+        db = new HistoryDatabase(path, write, interactive);
         try
         {
             if (create)
             {
                 db.Execute("BEGIN IMMEDIATE");
                 db.Execute($"PRAGMA application_id={AppId}");
-                db.Execute("PRAGMA user_version=1");
+                FinishOutcomeUpgrade();
                 db.Execute("CREATE TABLE sessions (id TEXT PRIMARY KEY, modified INTEGER, size INTEGER, created INTEGER, secure INTEGER, entry BLOB)");
                 db.Execute("CREATE INDEX recent ON sessions(created DESC, id)");
                 db.Execute("CREATE TABLE attempts (owner TEXT, started INTEGER, secure INTEGER, entry BLOB)");
@@ -93,13 +94,14 @@ internal sealed class HistoryIndex : IDisposable
 
     internal void Begin() => db.Execute("BEGIN IMMEDIATE");
 
-    // Upgrade the derived status inside the existing scan transaction. Old
-    // complete plain sessions cannot be file projects. Do not reread them.
+    // Upgrade derived status inside the scan transaction. Version 1 did not
+    // recognize some chart labels. Version 2 trusted legacy queued states
+    // and geometry-only image checks. Leave session files and calls intact.
     internal bool NeedsOutcomeUpgrade()
     {
         using var query = db.Prepare("PRAGMA user_version");
         if (!query.Read()) throw new InvalidDataException();
-        return query.Number(0) switch { 0 => true, 1 => false, _ => throw new InvalidDataException() };
+        return query.Number(0) switch { 0 or 1 or 2 => true, OutcomeVersion => false, _ => throw new InvalidDataException() };
     }
 
     internal bool AmbiguousOutcome(string id)
@@ -109,7 +111,10 @@ internal sealed class HistoryIndex : IDisposable
         if (!query.Read()) throw new InvalidDataException();
         var row = ReadSummary(query);
         if (query.Read()) throw new InvalidDataException();
-        return row.Outcome == null && !row.Probe && (row.Status is null or Step.Cancelled ||
+        return row.Outcome is SessionOutcome.ImageMissing or SessionOutcome.ImagePartial or
+            SessionOutcome.ImageReady or SessionOutcome.NotSent or SessionOutcome.Interrupted ||
+            row.Outcome == SessionOutcome.General && row.Status is null or Step.Cancelled or Step.Waiting ||
+            row.Outcome == null && !row.Probe && (row.Status is null or Step.Cancelled ||
             row.Storage == HistoryMode.Encrypted && row.Status == Step.Done);
     }
 
@@ -121,7 +126,7 @@ internal sealed class HistoryIndex : IDisposable
             Encode(HistoryEntry.From(run), key, secure), key, secure);
     }
 
-    internal void FinishOutcomeUpgrade() => db.Execute("PRAGMA user_version=1");
+    internal void FinishOutcomeUpgrade() => db.Execute($"PRAGMA user_version={OutcomeVersion}");
     internal void Commit()
     {
         if (dirty != null) WriteStats(dirty);
@@ -154,11 +159,12 @@ internal sealed class HistoryIndex : IDisposable
         try { return ProtectedData.Protect(data, Entropy(id), DataProtectionScope.CurrentUser); }
         finally { CryptographicOperations.ZeroMemory(data); }
     }
-    private static T Decode<T>(HistoryDatabase.Statement row) where T : class
+    private static T Decode<T>(HistoryDatabase.Statement row) where T : class =>
+        Decode<T>(row.Text(0), row.Number(1) == 1, row.Bytes(2));
+
+    private static T Decode<T>(string id, bool secure, byte[] data) where T : class
     {
-        byte[] data = row.Bytes(2);
-        bool secure = row.Number(1) == 1;
-        if (secure) data = ProtectedData.Unprotect(data, Entropy(row.Text(0)), DataProtectionScope.CurrentUser);
+        if (secure) data = ProtectedData.Unprotect(data, Entropy(id), DataProtectionScope.CurrentUser);
         try { return JsonSerializer.Deserialize<T>(data, Store.Compact) ?? throw new InvalidDataException(); }
         finally { if (secure) CryptographicOperations.ZeroMemory(data); }
     }
@@ -226,12 +232,17 @@ internal sealed class HistoryIndex : IDisposable
     internal void Put(Session run, long modified, long size, bool replace = true)
     {
         if (run.Temporary || run.Active) throw new InvalidOperationException("Only inactive persisted sessions are indexed.");
-        string key = run.Id.ToLowerInvariant();
-        bool secure = run.Storage == HistoryMode.Encrypted;
+        Put(HistoryEntry.From(run), AttemptEntry.From(run), modified, size, replace);
+    }
+
+    internal void Put(HistoryEntry summary, IEnumerable<AttemptEntry> calls, long modified, long size, bool replace = true)
+    {
+        string key = summary.Id.ToLowerInvariant();
+        bool secure = summary.Storage == HistoryMode.Encrypted;
         if (replace) Remove(key);
         (insert ??= db.Prepare("INSERT INTO sessions VALUES(?,?,?,?,?,?)")).Execute(
-            key, modified, size, run.Created.UtcTicks, secure, Encode(HistoryEntry.From(run), key, secure));
-        foreach (var entry in AttemptEntry.From(run))
+            key, modified, size, summary.Created.UtcTicks, secure, Encode(summary, key, secure));
+        foreach (var entry in calls)
         {
             (addCall ??= db.Prepare("INSERT INTO attempts VALUES(?,?,?,?)")).Execute(
                 key, entry.Facts.Started.UtcTicks, secure, Encode(entry, key, secure));
@@ -269,6 +280,17 @@ internal sealed class HistoryIndex : IDisposable
         return result;
     }
 
+    internal bool Matches(Session run)
+    {
+        string id = run.Id.ToLowerInvariant();
+        using (var query = db.Prepare("SELECT id,secure,entry FROM sessions WHERE id=?"))
+        {
+            query.Bind(id);
+            if (!query.Read() || ReadSummary(query) != HistoryEntry.From(run)) return false;
+        }
+        return Attempts(id).SequenceEqual(AttemptEntry.From(run).OrderByDescending(r => r.Facts.Started));
+    }
+
     internal List<HistoryEntry> Page(int skip, int take)
     {
         var rows = new List<HistoryEntry>();
@@ -278,21 +300,6 @@ internal sealed class HistoryIndex : IDisposable
         return rows;
     }
 
-    internal IEnumerable<AttemptEntry> Attempts(string? sessionId, int skip = 0, int take = -1)
-    {
-        using var query = db.Prepare("SELECT owner,secure,entry FROM attempts " +
-            (sessionId != null ? "WHERE owner=? " : "") + "ORDER BY started DESC,owner,rowid LIMIT ? OFFSET ?");
-        if (sessionId != null) query.Bind(sessionId.ToLowerInvariant(), take, skip);
-        else query.Bind(take, skip);
-        while (query.Read())
-        {
-            AttemptsRead++;
-            var row = Decode<AttemptEntry>(query);
-            if (row.Facts?.Valid != true || row.Name == null || row.Title == null || row.AgentId == null ||
-                !string.Equals(row.RunId, query.Text(0), StringComparison.OrdinalIgnoreCase)) throw new InvalidDataException();
-            yield return row;
-        }
-    }
     public void Dispose()
     {
         stamp?.Dispose();

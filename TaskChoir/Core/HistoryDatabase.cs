@@ -6,6 +6,11 @@ using System.Text;
 
 namespace TaskChoir;
 
+internal sealed class HistoryBusyException(int code) : IOException($"History index busy ({code}).")
+{
+    internal int Code => code;
+}
+
 // Small, synchronous adapter for Windows' SQLite library. Statements never
 // outlive their connection. All file names and record values are bound data.
 internal sealed class HistoryDatabase : IDisposable
@@ -40,14 +45,14 @@ internal sealed class HistoryDatabase : IDisposable
     private static extern int sqlite3_column_bytes(nint statement, int column);
 
     private nint database;
-    internal HistoryDatabase(string path, bool write = false)
+    internal HistoryDatabase(string path, bool write = false, bool interactive = false)
     {
         try
         {
             // READONLY, or READWRITE | CREATE. No URI interpretation.
             Expect(sqlite3_open_v2(path, out database, write ? 6 : 1, 0));
             Execute("PRAGMA trusted_schema=OFF");
-            Execute("PRAGMA busy_timeout=1500");
+            Execute(interactive ? "PRAGMA busy_timeout=40" : "PRAGMA busy_timeout=1500");
             Execute("PRAGMA cache_size=-2048");
             Execute("PRAGMA mmap_size=0");
             Execute("PRAGMA temp_store=MEMORY");
@@ -56,9 +61,12 @@ internal sealed class HistoryDatabase : IDisposable
         catch { Dispose(); throw; }
     }
 
+    private static IOException Failure(int code) => (code & 255) is 5 or 6
+        ? new HistoryBusyException(code) : new IOException($"History index error {code}.");
+
     private static void Expect(int code)
     {
-        if (code != Ok) throw new IOException($"History index error {code}.");
+        if (code != Ok) throw Failure(code);
     }
 
     internal Statement Prepare(string sql) => new(database, sql);
@@ -90,7 +98,7 @@ internal sealed class HistoryDatabase : IDisposable
         }
         internal bool Read() => sqlite3_step(statement) switch
         {
-            Row => true, Done => false, var code => throw new IOException($"History query error {code}.")
+            Row => true, Done => false, var code => throw Failure(code)
         };
         internal void Execute(params object[] values)
         {

@@ -58,7 +58,7 @@ internal sealed partial class Workbench
 
         // Only already visible history metadata. Never display temporary or unsaved text in the launcher.
         if (!prefs.HideRecentTitles)
-            foreach (var r in records.Page(0, 15).Where(r => r.Storage != HistoryMode.Temporary))
+            foreach (var r in records.Recent().Where(r => r.Storage != HistoryMode.Temporary))
                 Add(marks.Title(r.Id, r.Title), HistoryTime(r.Created), marks.For(r.Id).Starred ? "\uE735" : "\uE8F2",
                     "最近协作 recent " + r.Title, () => Go(View.Run, records.Open(r.Id)));
 

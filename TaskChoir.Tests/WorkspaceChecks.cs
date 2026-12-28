@@ -166,7 +166,15 @@ internal static partial class Checks
         Combo("DraftCoordinator").SelectedIndex = 1;
         await ui.Layout();
         await ui.Press("保存草稿"); Input("DraftName").Text = title; await ui.Press("保存");
-        var stored = new DraftBook(store).List().Single();
+        var shelf = new DraftBook(store);
+        var saved = shelf.List();
+        if (saved.Count != 1)
+        {
+            var messages = Walk<TextBlock>(shell).Where(t => t.Text.Contains("草稿") || t.Text.Contains("未完成"));
+            throw new Exception($"Draft save returned {saved.Count} items, file exists={File.Exists(shelf.FilePath)}. " +
+                string.Join(" | ", messages.Select(t => t.Text)));
+        }
+        var stored = saved.Single();
         var json = JsonSerializer.Serialize(stored.Content, Store.Compact);
         Check(stored.Content.Team[0].Choice?.Effort == "medium" && stored.Content.Text == text && stored.Content.Controller == "prices" &&
             !json.Contains("127.0.0") && !json.Contains("SealedKey") && !json.Contains("Arguments") && !json.Contains("AutoDispatch") && fake.Calls.IsEmpty,

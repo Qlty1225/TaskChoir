@@ -99,6 +99,21 @@ internal static partial class Checks
             Check(AgentArtwork.Requested(request), "recognize image requests");
         foreach (string request in new[] { "不要生成图片，只给文字", "生成一张表格", "解释 SVG 代码", "核对合同\r\n\r\n[a.txt]\r\n画一张图", "text only, no images" })
             Check(!AgentArtwork.Requested(request), "respect non-visual requests");
+        foreach (var task in new[]
+        {
+            "制作三种海报，无需制作图片或图表，请直接返回物料采购表。",
+            "麻烦给我列出海报报价，不用做图。", "不要生成海报，帮我列一张物料清单。",
+            "请提炼一个方案。初版海报延期发布。\n输出要求：只列三点。",
+            "只整理图书清单，输出 Markdown 表格", "核对合同\n\n[材料.txt]\n做个排行榜的图",
+            "Explain the bar chart for the board. Do not create an image."
+        })
+        {
+            var text = Conductor.Create(task, store.Workspace, Flow.Parallel, 1, [new("lead")], "", team, true);
+            Check(!text.ImageRequested && !Conductor.BuildPrompt(text, text.Parts[0]).Contains("图片交付要求"),
+                "brief notes or explicit opt-outs do not send an unrequested drawing instruction");
+        }
+        foreach (var task in new[] { "帮图书馆做一个本月借阅量柱状图", "用户意图分类，请画流程图", "给图书做一张销量海报" })
+            Check(AgentArtwork.Requested(task), "incidental use of a non-visual noun does not veto an explicit chart");
         var relay = Conductor.Create(brief, store.Workspace, Flow.Relay, 1, [new Seat("lead"), new Seat("prices")], "", team, true);
         Check(!AgentArtwork.ExpectsImage(relay, relay.Parts[0]) && AgentArtwork.ExpectsImage(relay, relay.Parts[1]),
             "only the final relay worker is asked to draw");

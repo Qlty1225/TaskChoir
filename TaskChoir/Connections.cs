@@ -19,15 +19,9 @@ internal sealed partial class Workbench
             $"Browse {Providers.All.Count} connection options. Use Test call to send a unique challenge and inspect the reply and model source.");
         var box = Col(Spread(Txt(T("我的成员", "My agents"), 23, Ink, true), Buttons(AddProgram(), Btn(T("添加成员", "Add agent"), () => EditAgent(null), "\uE710", "main"))),
             Space(7), Txt(note, 13, Muted, false, true), Space(20));
-        Dictionary<string, AttemptEntry> Latest() => records.ReadAttempts(null, calls =>
-        {
-            var result = new Dictionary<string, AttemptEntry>();
-            foreach (var attempt in calls)
-                if (byId.ContainsKey(attempt.AgentId) && (!result.TryGetValue(attempt.AgentId, out var prior) ||
-                    prior.Facts.Started < attempt.Facts.Started)) result[attempt.AgentId] = attempt;
-            return result;
-        });
-        var latest = Latest();
+        var latest = new Dictionary<string, AttemptEntry>();
+        var lookup = new Border();
+        string? progress = null;
         var choices = MemberOrder().ToList();
         var list = Col();
         var count = Txt("", 12.5, Muted, true, true);
@@ -63,7 +57,7 @@ internal sealed partial class Workbench
             {
                 row.Children.Add(Space(11));
                 row.Children.Add(Txt(last == null
-                    ? T("已配置 · 尚无调用记录", "Configured · No calls recorded")
+                    ? progress ?? T("已配置 · 尚无调用记录", "Configured · No calls recorded")
                     : T("最近一次", "Last attempt") + "  " + last.Facts.Started.ToLocalTime().ToString("MM-dd HH:mm") +
                         "   ·   " + CallOutcome(last.Facts) + "   ·   " + ModelLine(last.Facts), 12.5, Muted, false, true));
             }
@@ -92,14 +86,53 @@ internal sealed partial class Workbench
             Go(View.Compose);
         }, "\uE72A", "link", true);
         box.Children.Add(search); box.Children.Add(Space(9));
-        box.Children.Add(Spread(count, go)); box.Children.Add(Space(11)); box.Children.Add(list);
+        box.Children.Add(Spread(count, go)); box.Children.Add(lookup); box.Children.Add(Space(11)); box.Children.Add(list);
+        async void LoadRecent()
+        {
+            CancelHistorySearch();
+            var token = (historySearch = new CancellationTokenSource()).Token;
+            var agents = byId.Keys.ToHashSet();
+            lookup.Child = null;
+            latest = [];
+            try
+            {
+                var read = records.QueryAttempts(null, (calls, ordered) =>
+                {
+                    var result = new Dictionary<string, AttemptEntry>();
+                    foreach (var attempt in calls)
+                    {
+                        if (agents.Contains(attempt.AgentId) && (!result.TryGetValue(attempt.AgentId, out var prior) ||
+                            prior.Facts.Started < attempt.Facts.Started)) result[attempt.AgentId] = attempt;
+                        if (ordered && result.Count == agents.Count) break;
+                    }
+                    return result;
+                });
+                if (records.Count > 100)
+                {
+                    progress = T("正在读取最近调用…", "Loading recent calls…");
+                    Render(false);
+                    var recent = await Task.Run(() => read(token), token);
+                    if (token.IsCancellationRequested) return;
+                    latest = recent;
+                }
+                else latest = read(token);
+                progress = null;
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested) { return; }
+            catch (Exception e) when (Store.UnreadableRecord(e))
+            {
+                if (token.IsCancellationRequested) return;
+                progress = T("暂时无法读取调用记录", "Recent calls unavailable");
+                lookup.Child = Btn(T("重新加载最近调用", "Reload recent calls"), LoadRecent, style: "soft", small: true);
+            }
+            Render(false);
+        }
         refreshQueuePage = change =>
         {
             if (change is RunChange.Reordered or RunChange.QueueState || change == RunChange.Withdrawn && queue.Busy) return;
-            latest = Latest();
-            Render(false);
+            LoadRecent();
         };
-        Render(false);
+        LoadRecent();
         box.Children.Add(Space(10));
         box.Children.Add(Txt(T("API 成员接收文本。CLI / ACP 客户端可能读取所选项目。读取型号和发送任务分别确认。",
             "API members receive text. CLI and ACP tools may read your project. Model lookups and tasks require separate confirmation."), 13, Muted, false, true));

@@ -125,21 +125,27 @@ internal sealed partial class Workbench
             AttemptPage result;
             try
             {
-                if (criteria.All && records.UsingIndex) result = records.AllCalls(callOffset, PageSize);
+                // Snapshot mutable jobs here. Page reads, decryption and
+                // filtering of large catalogs stay off the UI thread.
+                bool immediate = records.Count <= 100 && callOffset == 0;
+                var search = records.FindCalls(criteria, callOffset, PageSize, interactive: immediate);
+                if (immediate) result = search(token);
                 else
                 {
-                    var search = records.FindCalls(criteria, callOffset, PageSize);
-                    if (records.Count <= 100 || activityRun != null) result = search(token);
-                    else
-                    {
-                        rows.Children.Clear();
-                        rows.Children.Add(Txt(T("正在查找调用…", "Searching calls…"), 13, Muted));
-                        if (criteria.Text.Length > 0) await Task.Delay(180, token);
-                        result = await Task.Run(() => search(token), token);
-                    }
+                    rows.Children.Clear();
+                    rows.Children.Add(Txt(T("正在查找调用…", "Searching calls…"), 13, Muted));
+                    if (criteria.Text.Length > 0) await Task.Delay(180, token);
+                    result = await Task.Run(() => search(token), token);
                 }
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested) { return; }
+            catch (Exception e) when (e is HistoryBusyException or HistoryChangedException)
+            {
+                if (token.IsCancellationRequested) return;
+                rows.Children.Clear();
+                rows.Children.Add(Btn(T("索引正忙，重新加载调用", "Index busy. Reload calls"), Render, style: "soft"));
+                return;
+            }
             catch (Exception)
             {
                 if (token.IsCancellationRequested) return;
@@ -198,10 +204,10 @@ internal sealed partial class Workbench
         query.TextChanged += (_, _) => { callFilter = query.Text.Trim(); callOffset = 0; Render(); };
         CallFacts?[] Current() => active?.Parts.Select(x => x.Latest).ToArray() ?? [];
         var live = Current();
-        refreshCalls = () =>
+        refreshCalls = force =>
         {
             var next = Current();
-            if (!next.SequenceEqual(live)) { live = next; Render(); }
+            if (force || !next.SequenceEqual(live)) { live = next; Render(); }
         };
         Render();
         return Col(Spread(Txt(T("逐次核对调用", "Inspect each attempt"), 22, Ink, true),

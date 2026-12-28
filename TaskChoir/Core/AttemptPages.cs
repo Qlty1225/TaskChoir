@@ -26,6 +26,7 @@ internal sealed record AttemptFilter(string? RunId = null, string? AgentId = nul
 }
 
 internal sealed record AttemptPage(List<AttemptEntry> Items, AttemptStats Stats);
+internal sealed class HistoryChangedException() : InvalidOperationException("History changed repeatedly during a query.");
 
 internal sealed partial class HistoryCatalog
 {
@@ -50,61 +51,106 @@ internal sealed partial class HistoryCatalog
         while (hasLive) { yield return cursor.Current; hasLive = cursor.MoveNext(); }
     }
 
-    internal AttemptPage AllCalls(int skip, int take)
+    internal AttemptPage AllCalls(int skip, int take) => FindCalls(new(), skip, take, interactive: true)(default);
+
+    private readonly HistoryIndex.ReceiptReuse recentCalls = new();
+
+    private AttemptPage IndexedCalls(HistoryIndex index, AttemptFilter filter, int skip, int take,
+        Dictionary<string, AttemptEntry[]> live, CancellationToken token)
     {
-        if (skip < 0 || take is < 1 or > 100) throw new ArgumentOutOfRangeException();
-        if (UsingIndex)
+        var active = live.Values.SelectMany(rows => rows).ToArray();
+        // The protected counters prove that some status filters are empty
+        // or cover every row. Do not rescan thousands of encrypted entries
+        // when the last running call has just completed.
+        bool all = filter.All;
+        AttemptStats? savedStats = null;
+        if (!all && live.Count == 0 && filter is { RunId: null, AgentId: null, Text.Length: 0, State: 1 or 3 })
         {
-            try
-            {
-                using var index = new HistoryIndex(IndexPath);
-                var stats = index.Stats();
-                if (pinned.Count == 0)
-                {
-                    var rows = index.Attempts(null, skip, take).ToList();
-                    if (rows.Count != Math.Clamp(stats.Count - skip, 0, take)) throw new System.IO.InvalidDataException();
-                    return new(rows, stats);
-                }
-                var live = pinned.Values.SelectMany(AttemptEntry.From).ToArray();
-                foreach (var key in pinned.Keys)
-                    foreach (var old in index.Attempts(key)) stats = stats.Adjust(old.Facts, -1);
-                foreach (var item in live) stats = stats.Adjust(item.Facts);
-                var stored = index.Attempts(null).Where(row => !pinned.ContainsKey(row.RunId));
-                return new(MergeCalls(live, stored).Skip(skip).Take(take).ToList(), stats);
-            }
-            catch (Exception e) when (CacheError(e)) { DisableIndex(); }
+            savedStats = index.Stats();
+            int matches = filter.State == 1 ? savedStats.Replies : savedStats.Missing;
+            if (matches == 0) return new([], new());
+            all = matches == savedStats.Count;
         }
-        return FindCalls(new(), skip, take)(default);
+        if (all)
+        {
+            var totals = savedStats ?? index.Stats();
+            var replaced = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var key in live.Keys)
+            {
+                foreach (var old in index.Attempts(key, token: token))
+                {
+                    replaced.Add(key);
+                    totals = totals.Adjust(old.Facts, -1);
+                }
+            }
+            int remaining = totals.Count;
+            foreach (var item in active) totals = totals.Adjust(item.Facts);
+
+            // Even if every live call precedes this page, the first saved
+            // call needed is at most active.Length ranks earlier. SQLite
+            // skips the prefix after excluding superseded session ids.
+            int offset = Math.Max(0, skip - active.Length);
+            int overlap = skip - offset;
+            var window = index.Window(offset, take + overlap, remaining, replaced, token, recentCalls);
+            var page = MergeCalls(active, window).Skip(overlap).Take(take).ToList();
+            if (page.Count != Math.Clamp(totals.Count - skip, 0, take)) throw new System.IO.InvalidDataException();
+            return new(page, totals);
+        }
+        var stats = new AttemptStats();
+        var items = new List<AttemptEntry>(take);
+        var saved = index.Attempts(filter.RunId, token: token).Where(r => !live.ContainsKey(r.RunId));
+        foreach (var item in MergeCalls(active, saved))
+        {
+            token.ThrowIfCancellationRequested();
+            if (!filter.Matches(item)) continue;
+            if (stats.Count >= skip && items.Count < take) items.Add(item);
+            stats = stats.Adjust(item.Facts);
+        }
+        return new(items, stats);
     }
 
-    internal Func<CancellationToken, AttemptPage> FindCalls(AttemptFilter filter, int skip, int take)
+    internal Func<CancellationToken, AttemptPage> FindCalls(AttemptFilter filter, int skip, int take, bool interactive = false)
     {
         if (skip < 0 || take is < 1 or > 100) throw new ArgumentOutOfRangeException();
+        FlushIndex();
         bool indexed = UsingIndex;
         var snapshot = SnapshotOrder();
         var live = pinned.Values.Where(r => filter.RunId == null || r.Id == filter.RunId)
             .ToDictionary(r => r.Id, r => AttemptEntry.From(r).ToArray(), StringComparer.OrdinalIgnoreCase);
+        foreach (string id in PendingRemovals)
+            if (filter.RunId == null || id == filter.RunId) live[id] = [];
         return token =>
         {
             token.ThrowIfCancellationRequested();
             if (indexed)
             {
-                try
+                // SQLite waits up to 40 ms per lock. Only background searches
+                // may reopen and retry. Never keep a cursor between attempts.
+                int retries = interactive ? 0 : 3, changes = 0;
+                while (true)
                 {
-                    using var index = new HistoryIndex(IndexPath);
-                    var stats = new AttemptStats();
-                    var items = new List<AttemptEntry>(take);
-                    var saved = index.Attempts(filter.RunId).Where(row => !live.ContainsKey(row.RunId));
-                    foreach (var item in MergeCalls(live.Values.SelectMany(x => x), saved))
+                    token.ThrowIfCancellationRequested();
+                    try
+                    {
+                        using var index = new HistoryIndex(IndexPath, interactive: true);
+                        long version = index.DataVersion();
+                        try
+                        {
+                            var found = IndexedCalls(index, filter, skip, take, live, token);
+                            if (version == index.DataVersion()) return found;
+                        }
+                        catch (System.IO.InvalidDataException) when (version != index.DataVersion()) { }
+                        // A writer committed between batches. Discard the mixed
+                        // page and totals. Continuous writes are not corruption.
+                        if (++changes == 3) throw new HistoryChangedException();
+                    }
+                    catch (HistoryBusyException)
                     {
                         token.ThrowIfCancellationRequested();
-                        if (!filter.Matches(item)) continue;
-                        if (stats.Count >= skip && items.Count < take) items.Add(item);
-                        stats = stats.Adjust(item.Facts);
+                        if (retries-- == 0) throw;
                     }
-                    return new(items, stats);
+                    catch (Exception e) when (CacheError(e)) { break; }
                 }
-                catch (Exception e) when (CacheError(e)) { /* Use the source files below. */ }
             }
             // Without SQLite, sort small references. Only reopen the few files
             // on the requested page instead of retaining every session or call.

@@ -15,6 +15,9 @@ internal static class WordReport
     internal static void Write(Stream stream, string source)
     {
         var figure = ReplyFigure.Read(source);
+        static bool HasWideTable(string text) => text.Contains('|') && PaperLayout.Read(text).Any(b => b.Wide);
+        bool landscape = figure == null ? HasWideTable(source) : HasWideTable(figure.Before) || HasWideTable(figure.After);
+        int pageWidth = landscape ? 14310 : 9380;
         using var zip = new ZipArchive(stream, ZipArchiveMode.Create, leaveOpen: true);
         void FilePart(string part, string value)
         {
@@ -91,11 +94,11 @@ internal static class WordReport
             {
                 Start("pBdr"); Tag("bottom", ("val", "single"), ("sz", "8"), ("color", "D9DEEB")); End();
             }
-            if (kind is PaperKind.Code or PaperKind.Quote)
+            if (kind is PaperKind.Code or PaperKind.Quote or PaperKind.Equation)
                 Tag("shd", ("val", "clear"), ("fill", kind == PaperKind.Code ? "F2F4F9" : "F6F5FF"));
             if (kind == PaperKind.Code || cell)
                 Tag("spacing", ("before", "0"), ("after", cell ? "50" : "0"), ("line", "286"), ("lineRule", "auto"));
-            if (kind is PaperKind.Quote or PaperKind.Code) Tag("ind", ("left", "170"), ("right", "170"));
+            if (kind is PaperKind.Quote or PaperKind.Code or PaperKind.Equation) Tag("ind", ("left", "170"), ("right", "170"));
             if (kind == PaperKind.Bullet) Tag("ind", ("left", "320"), ("hanging", "320"));
             if (align is "right" or "center") Tag("jc", ("val", align));
             End();
@@ -123,10 +126,10 @@ internal static class WordReport
         }
         void Table(string[][] rows, string[]? align)
         {
-            string width = (9380 / rows[0].Length).ToString(CultureInfo.InvariantCulture);
+            string width = (pageWidth / rows[0].Length).ToString(CultureInfo.InvariantCulture);
             Start("tbl");
             Start("tblPr");
-            Tag("tblW", ("w", "9380"), ("type", "dxa"));
+            Tag("tblW", ("w", pageWidth.ToString(CultureInfo.InvariantCulture)), ("type", "dxa"));
             Start("tblBorders");
             foreach (var edge in new[] { "top", "left", "bottom", "right", "insideH", "insideV" })
                 Tag(edge, ("val", "single"), ("sz", "5"), ("color", "DCE0EC"));
@@ -168,11 +171,12 @@ internal static class WordReport
         else
         {
             Content(figure.Before);
-            Drawing(doc, figure.Image.PixelWidth, figure.Image.PixelHeight);
+            Drawing(doc, figure.Image.PixelWidth, figure.Image.PixelHeight, pageWidth, landscape ? 8750 : 13400);
             Content(figure.After);
         }
         Start("sectPr");
-        Tag("pgSz", ("w", "11906"), ("h", "16838"));
+        if (landscape) Tag("pgSz", ("w", "16838"), ("h", "11906"), ("orient", "landscape"));
+        else Tag("pgSz", ("w", "11906"), ("h", "16838"));
         Tag("pgMar", ("top", "1260"), ("right", "1260"), ("bottom", "1260"), ("left", "1260"),
             ("header", "680"), ("footer", "680"), ("gutter", "0"));
         End();
@@ -181,10 +185,10 @@ internal static class WordReport
         doc.WriteEndDocument();
     }
 
-    private static void Drawing(XmlWriter doc, int width, int height)
+    private static void Drawing(XmlWriter doc, int width, int height, int pageWidth, int pageHeight)
     {
         // 635 EMU per twip. Fit the A4 text area, allowing space for the inline paragraph.
-        double scale = Math.Min(9525d, Math.Min(9380 * 635d / width, 13400 * 635d / height));
+        double scale = Math.Min(9525d, Math.Min(pageWidth * 635d / width, pageHeight * 635d / height));
         int cx = (int)Math.Round(width * scale), cy = (int)Math.Round(height * scale);
         // Fixed DrawingML. Only the locally rendered bitmap's integer extents vary.
         doc.WriteRaw(FormattableString.Invariant($"""

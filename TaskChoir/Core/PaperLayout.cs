@@ -2,12 +2,13 @@ using System.IO;
 
 namespace TaskChoir;
 
-internal enum PaperKind { Text, Title, Section, Subheading, Quote, Bullet, Code, Rule, Table }
+internal enum PaperKind { Text, Title, Section, Subheading, Quote, Bullet, Code, Rule, Table, Equation }
 internal sealed record PaperBlock(PaperKind Kind, string Text = "", string[][]? Cells = null)
 {
     internal int Length => Cells == null ? Text.Length : Cells.Sum(row => row.Sum(c => c.Length));
     internal string[]? Align { get; init; }
     internal bool StartsCode { get; init; }
+    internal bool Wide => Cells is { Length: > 0 } rows && rows[0].Length > 8;
 }
 
 // The same small, non-executing grammar feeds the visual preview and both
@@ -15,6 +16,7 @@ internal sealed record PaperBlock(PaperKind Kind, string Text = "", string[][]? 
 internal static class PaperLayout
 {
     private const char Tick = (char)96;
+    private const int MaxColumns = 16;
     private static bool Fence(string line, out int count)
     {
         count = 0;
@@ -45,11 +47,11 @@ internal static class PaperLayout
             }
             if (row[i] != '|') continue;
             cells.Add(Cell(i));
-            if (cells.Count > 8) return null;
+            if (cells.Count > MaxColumns) return null;
             start = i + 1;
         }
         if (start < row.Length) cells.Add(Cell(row.Length));
-        if (cells.Count > 8 || cells.Count < 2 && !(row[0] == '|' && start == row.Length)) return null;
+        if (cells.Count > MaxColumns || cells.Count < 2 && !(row[0] == '|' && start == row.Length)) return null;
         return [.. cells];
     }
 
@@ -114,6 +116,38 @@ internal static class PaperLayout
         return close.Length >= ticks && close.All(c => c == marker);
     }
 
+    // A split may be inside a fence, the opening line or the closing
+    // marker itself. Inspect whole source lines once, using the same grammar
+    // as Blocks, and keep both sides of such a split literal.
+    internal static bool[] LiteralPages(string text, (int Start, int Length)[] pages)
+    {
+        var literal = new bool[pages.Length];
+        if (pages.Length < 2 || !text.Contains("```") && !text.Contains("~~~")) return literal;
+        int ticks = 0, next = 1;
+        char marker = default;
+        for (int at = 0; at < text.Length && next < pages.Length;)
+        {
+            int length = text.AsSpan(at).IndexOfAny('\r', '\n');
+            int end = length < 0 ? text.Length : at + length;
+            string line = Content(text[at..end]);
+            bool inside = ticks > 0;
+            if (inside)
+            {
+                if (Closing(line, marker, ticks)) ticks = 0;
+            }
+            else if (Fence(line, out int count)) { ticks = count; marker = line[0]; }
+            if (end < text.Length && text[end++] == '\r' && end < text.Length && text[end] == '\n') end++;
+            while (next < pages.Length && pages[next].Start <= end)
+            {
+                if (ticks > 0 || inside && pages[next].Start < end)
+                    literal[next - 1] = literal[next] = true;
+                next++;
+            }
+            at = end;
+        }
+        return literal;
+    }
+
     internal static bool InCode(string text)
     {
         using var reader = new StringReader(text);
@@ -131,7 +165,11 @@ internal static class PaperLayout
         return ticks > 0;
     }
 
-    internal static IEnumerable<PaperBlock> Read(string text)
+    internal static IEnumerable<PaperBlock> Read(string text) =>
+        text.Contains(@"\[", StringComparison.Ordinal) || text.Contains("$$", StringComparison.Ordinal)
+            ? ReplyMath.Display(Blocks(text)) : Blocks(text);
+
+    private static IEnumerable<PaperBlock> Blocks(string text)
     {
         using var source = new StringReader(text);
         string? line = source.ReadLine();
@@ -186,6 +224,12 @@ internal static class PaperLayout
     }
 
     internal static IEnumerable<(string Text, bool Strong, bool Code)> Spans(string text, bool literal = false)
+    {
+        foreach (var span in Markup(text, literal))
+            yield return span.Code ? span : (ReplyMath.Inline(span.Text), span.Strong, false);
+    }
+
+    private static IEnumerable<(string Text, bool Strong, bool Code)> Markup(string text, bool literal)
     {
         if (literal || text.Length > 8192 || !text.Contains(Tick) && !text.Contains("**", StringComparison.Ordinal))
         {

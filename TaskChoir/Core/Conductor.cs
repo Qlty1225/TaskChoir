@@ -94,6 +94,12 @@ internal sealed class Conductor(IRunner runner, WaitPolicy policy, TimeProvider?
     }
 
     public bool Busy { get; private set; }
+    // A successful subsequent save does not renew this job's authorization.
+    private volatile bool dispatchBlocked;
+    internal bool DispatchBlocked => dispatchBlocked;
+    internal void BlockDispatch() => dispatchBlocked = true;
+    internal static string StorageStop => T("记录保存失败，本次调用未启动。请核对保存状态后手动重试。",
+        "History save failed. This call did not start. Check the saved record before retrying.");
     internal bool PauseRequested { get; private set; }
     internal bool AutoDispatching { get; private set; }
     internal void TakeOver() { PauseRequested = true; Changed?.Invoke(); }
@@ -282,7 +288,6 @@ internal sealed class Conductor(IRunner runner, WaitPolicy policy, TimeProvider?
             permitted.Add(retry);
             retry.Status = Step.Queued;
             retry.QueuedAtExit = false;
-            retry.Attempt++;
             retry.Error = "";
             retry.Millis = 0;
             retry.Began = null;
@@ -302,6 +307,10 @@ internal sealed class Conductor(IRunner runner, WaitPolicy policy, TimeProvider?
         session.AutoDispatch = false;
         PauseRequested = false;
         using var gate = new SemaphoreSlim(session.Limit);
+        // Order the checkpoint and adapter entry together. Release as soon as
+        // Run returns a task so parallel calls still wait for answers together.
+        using var starts = session.CheckpointBeforeSend && !session.Offline && session.Limit > 1
+            ? new SemaphoreSlim(1, 1) : null;
         object imageGate = new();
         foreach (var p in work) tokens[p.Id] = new CancellationTokenSource();
         AutoDispatching = automatic;
@@ -319,7 +328,7 @@ internal sealed class Conductor(IRunner runner, WaitPolicy policy, TimeProvider?
                 }
                 finally { baseline = null; }
                 Changed?.Invoke();
-                if (!session.Baseline.Completed || session.SaveFailed || stopper.IsCancellationRequested)
+                if (!session.Baseline.Completed || DispatchBlocked || session.SaveFailed || stopper.IsCancellationRequested)
                 {
                     foreach (var p in work)
                     {
@@ -339,7 +348,7 @@ internal sealed class Conductor(IRunner runner, WaitPolicy policy, TimeProvider?
             {
                 var jobs = ProjectRun.PrepareRepairs(session);
                 Changed?.Invoke();
-                if (repair && !PauseRequested && !session.SaveFailed)
+                if (repair && !PauseRequested && !DispatchBlocked && !session.SaveFailed)
                 {
                     var released = jobs.Where(p => !ReviewSize(session, p) &&
                         !SensitiveText.Detected(ProjectRun.Original(session, p).Answer)).ToArray();
@@ -360,7 +369,7 @@ internal sealed class Conductor(IRunner runner, WaitPolicy policy, TimeProvider?
                     if (session.Project?.Led == true) ProjectLeader.Advance(session);
                     else Director.Advance(session);
                     Changed?.Invoke();
-                    if (!automatic || PauseRequested || session.SaveFailed) break;
+                    if (!automatic || PauseRequested || DispatchBlocked || session.SaveFailed) break;
                     var wave = ReadyHandoffs(session);
                     if (wave.Count == 0 || wave.Any(p => session.Project?.Led == true
                         ? !ProjectLeader.SafeToRelease(session, p) : !Director.SafeToRelease(session, p))) break;
@@ -387,7 +396,13 @@ internal sealed class Conductor(IRunner runner, WaitPolicy policy, TimeProvider?
         async Task RunOne(Part p)
         {
             var cancellation = tokens[p.Id].Token;
-            bool acquired = false;
+            bool acquired = false, starting = false;
+            void ReleaseStart()
+            {
+                if (!starting) return;
+                starting = false;
+                starts!.Release();
+            }
             CallTrace? trace = null;
             CallWatch? timer = null;
             Exception? failure = null;
@@ -411,12 +426,23 @@ internal sealed class Conductor(IRunner runner, WaitPolicy policy, TimeProvider?
                 }
                 await gate.WaitAsync(cancellation);
                 acquired = true;
+                if (starts != null)
+                {
+                    await starts.WaitAsync(cancellation);
+                    starting = true;
+                }
                 cancellation.ThrowIfCancellationRequested();
                 if ((automatic && p.Phase != Phase.Planning || repair && p.Phase == Phase.Refinement ||
                     session.Coordinator != null && approved != null && p.Calls.Count == 0) &&
-                    (PauseRequested || session.SaveFailed))
+                    (PauseRequested || DispatchBlocked || session.SaveFailed))
                 {
                     p.Status = Step.Waiting;
+                    return;
+                }
+                if (DispatchBlocked || session.SaveFailed)
+                {
+                    p.Status = Step.Failed;
+                    p.Error = StorageStop;
                     return;
                 }
                 if (!agents.TryGetValue(p.AgentId, out var agent) || !agent.Ready)
@@ -425,14 +451,21 @@ internal sealed class Conductor(IRunner runner, WaitPolicy policy, TimeProvider?
                 string input = BuildPrompt(session, p, approvedSelection);
                 bool imageRequested = AgentArtwork.ExpectsImage(session, p);
                 var reference = session.Repair?.InputFrame();
+                // Reserve an attempt number only with its start receipt.
+                // A failed write leaves the previous attempt eligible for recovery.
+                int previousAttempt = p.Attempt;
+                bool uncertain = p.SubmissionUncertain;
+                int attempt = p == retry && (agent.Local || p.Calls.Count > 0) ? checked(previousAttempt + 1) : previousAttempt;
                 if (!agent.Local)
                 {
-                    trace = CallTrace.Begin(agent, p.Attempt, session.KeepClientHistory && session.Storage == HistoryMode.Plain, input, approvedSelection);
+                    trace = CallTrace.Begin(agent, attempt, session.KeepClientHistory && session.Storage == HistoryMode.Plain, input, approvedSelection);
                     if (imageRequested) trace.Update(f => f with { ImageRoute = Participant.Fingerprint(agent),
                         ReferenceDigest = session.Repair?.ReferenceDigest });
                     p.Calls.Add(trace);
                 }
                 p.Status = Step.Running;
+                p.Attempt = attempt;
+                p.SubmissionUncertain = false;
                 p.QueuedAtExit = false;
                 p.Began = trace?.Data.Started ?? DateTimeOffset.UtcNow;
                 p.Via = agent.Transport;
@@ -441,7 +474,23 @@ internal sealed class Conductor(IRunner runner, WaitPolicy policy, TimeProvider?
                 watches[p.Id] = timer;
                 if (trace != null) trace.Watch = timer;
                 watch.Start();
+                void UndoStart()
+                {
+                    if (trace != null) p.Calls.Remove(trace);
+                    trace = null;
+                    p.Attempt = previousAttempt;
+                    p.SubmissionUncertain = uncertain;
+                    p.Began = null;
+                    p.Status = Step.Failed;
+                    p.Error = StorageStop;
+                }
+                // The owner checkpoints this exact call ID before the handoff.
                 Changed?.Invoke();
+                if (DispatchBlocked || session.SaveFailed)
+                {
+                    UndoStart();
+                    return;
+                }
                 var result = await Task.Run(async () =>
                 {
                     try
@@ -449,12 +498,22 @@ internal sealed class Conductor(IRunner runner, WaitPolicy policy, TimeProvider?
                         using var copy = session.Project == null ? null : new ProjectCopy(session.Project.Files);
                         var request = new Request(agent, input, session.Text, copy?.Folder ?? session.Folder, session.Chinese, trace, reference)
                             { ImageRequested = imageRequested };
-                        var reply = await runner.Run(request, timer.Token).ConfigureAwait(false);
+                        // A heartbeat or another completion can fail while this
+                        // worker is queued or preparing its isolated project.
+                        if (DispatchBlocked) return null;
+                        var pending = runner.Run(request, timer.Token);
+                        ReleaseStart();
+                        var reply = await pending.ConfigureAwait(false);
                         if (copy != null) ProjectFiles.Verify(copy.Folder, session.Project!.Files);
                         return reply;
                     }
                     finally { timer.Finish(); } // Stop the timer before waiting on the UI dispatcher.
                 }, timer.Token);
+                if (result == null)
+                {
+                    UndoStart();
+                    return;
+                }
                 cancellation.ThrowIfCancellationRequested();
                 if (timer.Expired) throw new OperationCanceledException(timer.Token);
                 var png = imageRequested && result.ImagePng is { Length: > 0 } ? result.ImagePng : null;
@@ -500,7 +559,7 @@ internal sealed class Conductor(IRunner runner, WaitPolicy policy, TimeProvider?
             }
             finally
             {
-                p.Millis = watch.ElapsedMilliseconds;
+                p.Millis = p.Began == null ? 0 : watch.ElapsedMilliseconds;
                 p.Checkpoint = null;
                 if (timer != null)
                 {
@@ -520,6 +579,7 @@ internal sealed class Conductor(IRunner runner, WaitPolicy policy, TimeProvider?
                     trace.Data = trace.Data with { Meter = ProjectMeter.Capture(plan, p, trace.Data) };
                 if (session.Project != null && p.Phase != Phase.Planning && p.Status == Step.Done)
                     await VerifyProject(session, p, cancellation);
+                ReleaseStart();
                 if (acquired) gate.Release();
                 Changed?.Invoke();
             }

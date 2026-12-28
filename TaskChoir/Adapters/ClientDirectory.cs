@@ -26,9 +26,7 @@ internal static partial class ModelDirectory
         try
         {
             var models = await QueryClient(member, folder, process.StandardOutput, process.StandardInput, token).ConfigureAwait(false);
-            process.StandardInput.Close();
-            await Task.WhenAny(process.WaitForExitAsync(token), Task.Delay(700, token)).ConfigureAwait(false);
-            token.ThrowIfCancellationRequested();
+            await ProcessAdapter.FinishClient(process, token).ConfigureAwait(false);
             if (process.HasExited && process.ExitCode != 0) throw Unavailable();
             return models;
         }

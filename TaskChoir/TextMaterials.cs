@@ -28,6 +28,8 @@ internal sealed partial class Workbench
             return format ? ReplyPresentation.Card(body) : body;
         }
         var pages = TextLimits.Pages(text).ToArray();
+        var literal = format ? PaperLayout.LiteralPages(text, pages) : null;
+        int page = 0;
         var field = Readable("", size, max);
         if (name != "") field.Name = name;
         if (description != null) System.Windows.Automation.AutomationProperties.SetName(field, description);
@@ -36,6 +38,7 @@ internal sealed partial class Workbench
         var next = IconBtn("\uE76C", T("下一段", "Next segment"), () => selector.SelectedIndex++);
         void Show(int index)
         {
+            page = index;
             var (start, count) = pages[index];
             field.Text = text.Substring(start, count);
             field.ScrollToHome();
@@ -46,7 +49,7 @@ internal sealed partial class Workbench
         selector.Width = 92; selector.Name = name == "PromptText" ? "PromptSegment" : "TextSegment";
         Show(0);
         return Col(Spread(Txt(T($"{text.Length:N0} 字符", $"{text.Length:N0} chars"), 11.5, Muted, false, true),
-            Row(previous, selector, next)), Space(6), format ? ReplyPresentation.Card(field) : field);
+            Row(previous, selector, next)), Space(6), format ? ReplyPresentation.Card(field, () => literal![page]) : field);
     }
 
     private sealed class SliceOption(Part part, CheckBox include, ComboBox from, ComboBox to,

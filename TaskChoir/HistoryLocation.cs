@@ -45,9 +45,47 @@ internal sealed partial class Workbench
             FolderLine(store.History, "HistoryLocation", T("任务记录保存位置", "History folder")), Space(6),
             Txt(T("保存任务、答复、回执和加密草稿。更改此处不会切换 Agent 的工作目录。",
                 "Stores sessions, answers, receipts and protected drafts. Changing it leaves the working folder unchanged."), 13, Muted, false, true),
+            Space(10), Spread(Txt(T("从备份还原后，可重新核对标题和调用回执。", "After restoring a backup, check titles and receipts."),
+                13, Muted, false, true), Btn(T("校验历史索引", "Verify history index"), VerifyHistoryIndex, style: "soft", small: true)),
             Space(14), Spread(Txt(T("新任务默认记录方式", "Default for new sessions"), 13, Ink, true), mode),
             Space(8), Txt(T("明文文件可被有权访问目录的人读取。加密记录需当前 Windows 账户解密，换机后可能无法打开。临时会话退出后清空。更改默认值不影响已有记录。",
                 "Anyone with file access can read plain text. Encrypted records require this Windows account and may not open on another PC. Temporary sessions disappear on exit. Existing history stays unchanged."), 13, Muted, false, true));
+    }
+
+    private CancellationTokenSource? indexVerification;
+    private async void VerifyHistoryIndex()
+    {
+        if (queue.Busy || records.HasUnsaved)
+        {
+            Notify(T("请先完成队列并保存未存结果。", "Finish the queue and save pending results first."));
+            return;
+        }
+        using var stop = new CancellationTokenSource();
+        indexVerification = stop;
+        var original = records;
+        Modal(T("校验历史索引", "Verify history index"),
+            Txt(T("正在核对任务原件、标题和回执。只更新本地索引，取消会回滚未完成的校验。",
+                "Checking sessions, titles and receipts. Only the local index is updated. Cancelling rolls back the unfinished check."),
+                14, Muted, false, true), Buttons(Btn(T("取消", "Cancel"), CancelDialog, style: "quiet")));
+        try
+        {
+            var verified = await Task.Run(() => new HistoryCatalog(store, verifyContents: true, token: stop.Token), stop.Token);
+            if (stop.IsCancellationRequested || original != records || queue.Busy || records.HasUnsaved) return;
+            records = verified;
+            CloseDialog();
+            Draw(true);
+            Notify(T($"历史校验完成。可读 {verified.Count} 条，无法读取 {store.Unreadable} 条。",
+                $"History verified. {verified.Count} readable, {store.Unreadable} unreadable."));
+        }
+        catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
+        catch (Exception)
+        {
+            if (stop.IsCancellationRequested) return;
+            CloseDialog();
+            Notify(T("索引校验未完成。请检查目录权限或文件占用，原记录已保留。",
+                "Verification did not finish. Check permissions and file locks. Original sessions were kept."));
+        }
+        finally { if (indexVerification == stop) indexVerification = null; }
     }
 
     private void ShowDiagnostics()

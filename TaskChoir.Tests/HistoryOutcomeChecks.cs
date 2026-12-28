@@ -33,6 +33,7 @@ internal static partial class Checks
     private static async Task TestHistoryOutcomes()
     {
         Zh = true;
+        await TestImageIndexUpgrade();
         var store = new Store(Path.Combine(sandbox, "history-outcomes"));
         var (folder, files, tests) = ProjectExample("outcome-files");
         Agent[] agents = [A("controller"), A("owner")];
@@ -74,6 +75,7 @@ internal static partial class Checks
         queue.Submit(takeover, agents, new WaitPolicy(WaitMode.Fixed, TimeSpan.FromSeconds(60)));
         await queue.Completion.WaitAsync(TimeSpan.FromSeconds(8));
         var queued = Conductor.Create("退出时等待执行",folder, Flow.Parallel,1,[new Seat("owner")],"",agents,true);
+        queued.CheckpointBeforeSend = true; // a queue created with the pre-send persistence protocol
         store.Write(queued);
         var interrupted = SimulatedHistory(store, 550, 20);
         interrupted.Parts[0].Status = Step.Running;
@@ -181,5 +183,45 @@ internal static partial class Checks
         try { reader.Search("", 25, 25, HistoryFilter.Action)(new CancellationToken(true)); }
         catch (OperationCanceledException) { cancelled = true; }
         Check(cancelled, "a cancelled state filter stops before the first batch");
+    }
+
+    private static async Task TestImageIndexUpgrade()
+    {
+        var store = new Store(Path.Combine(sandbox, "art-cache"));
+        var team = new[] { A("chart"), A("other") };
+        const string label = "<svg viewBox='0 0 240 90'><text x='12' y='41' letter-spacing='1.5'>Rank 1</text></svg>";
+        var queue = new SessionQueue(store, new Fixture((_, _) => Task.FromResult(new Output(label))));
+        foreach (var storage in new[] { HistoryMode.Encrypted, HistoryMode.Plain })
+        {
+            var run = Conductor.Create("画一张排行图", store.Workspace, Flow.Parallel, 1, [new("chart")], "", team, true, storage);
+            queue.Submit(run, team, new WaitPolicy(WaitMode.Fixed, TimeSpan.FromSeconds(10)));
+            await queue.Completion.WaitAsync(TimeSpan.FromSeconds(10));
+            Check(run.Done && AgentArtwork.CountImages(run) == (1, 1), "fresh spaced-label images are visible");
+        }
+        store.Write(SimulatedHistory(store, 9, 5));
+        var current = new HistoryCatalog(store);
+        var originals = Directory.GetFiles(store.History, "*.json").ToDictionary(f => f, File.ReadAllBytes);
+        var stats = current.AllCalls(0, 10).Stats;
+        var images = current.Page(0, 10).Where(x => x.Outcome == SessionOutcome.ImageReady).ToArray();
+        using (var db = new HistoryDatabase(current.IndexPath, true))
+        {
+            db.Execute("BEGIN IMMEDIATE");
+            db.Execute("PRAGMA user_version=1");
+            for (int i = 0; i < images.Length; i++)
+            {
+                var old = images[i] with { Status = null, Outcome = i == 0 ? SessionOutcome.ImageMissing : SessionOutcome.ImagePartial };
+                var bytes = JsonSerializer.SerializeToUtf8Bytes(old, Store.Compact);
+                if (old.Storage == HistoryMode.Encrypted)
+                    bytes = ProtectedData.Protect(bytes, Encoding.UTF8.GetBytes("TaskChoir.Index.v1/" + old.Id), DataProtectionScope.CurrentUser);
+                db.Execute("UPDATE sessions SET entry=? WHERE id=?", bytes, old.Id);
+            }
+            db.Execute("COMMIT");
+        }
+        var reopened = new HistoryCatalog(store);
+        Check(images.Length == 2 && reopened.UsingIndex && reopened.RecordsRead == 2 &&
+            reopened.Page(0, 10).Count(x => x.Outcome == SessionOutcome.ImageReady) == 2 &&
+            reopened.AllCalls(0, 10).Stats == stats && originals.All(p => File.ReadAllBytes(p.Key).SequenceEqual(p.Value)) &&
+            new HistoryCatalog(store).RecordsRead == 0,
+            "upgrade only previously missing and partial image summaries once, leaving history and receipts untouched");
     }
 }

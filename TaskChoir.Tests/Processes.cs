@@ -121,11 +121,72 @@ internal static partial class Checks
                     string sessionId = args is ["--acp-effort"] ? "effort-session" : "test-session";
                     Console.WriteLine(JsonSerializer.Serialize(new { method = "session/update", @params = new { sessionId, update = new { sessionUpdate = "agent_message_chunk", content = new { type = "text", text } } } }));
                     Console.WriteLine(JsonSerializer.Serialize(new { id, result = new { stopReason = "end_turn" } }));
+                    if (prompt.Contains("synthetic brief delayed-exit")) Thread.Sleep(1100);
+                    if (prompt.Contains("synthetic brief slow-group-exit")) Thread.Sleep(3600);
+                    if (prompt.Contains("synthetic brief trailing-output")) Console.WriteLine(new string('x', 512 * 1024));
+                    if (prompt.Contains("synthetic brief held-exit")) Thread.Sleep(30000);
+                    if (prompt.Contains("synthetic brief nonzero-exit")) return 23;
                     return 0;
             }
         }
         return 0;
     }
+    private static async Task TestAcpShutdown()
+    {
+        var host = Path.Combine(AppContext.BaseDirectory, "TaskChoir.Tests.exe");
+        var client = new Agent { Id = "closing", Name = "Closing", Kind = Adapter.Acp, Location = host, Arguments = "--acp" };
+        var store = new Store(Path.Combine(sandbox, "acp-end-turn"));
+        var queue = new SessionQueue(store, new AgentRunner());
+        var members = Enumerable.Range(0, 3).Select(i => client with { Id = $"late-{i}", Name = $"Late {i}" }).ToList();
+        var slow = Conductor.Create("synthetic brief slow-group-exit", store.Workspace, Flow.Parallel, 3,
+            members.Select(a => new Seat(a.Id)).ToList(), "", members, true, HistoryMode.Encrypted);
+        queue.Submit(slow, members, new WaitPolicy(WaitMode.Fixed, TimeSpan.FromSeconds(30)));
+        await queue.Completion.WaitAsync(TimeSpan.FromSeconds(38));
+        var receipts = Store.ReadSession(store.History, slow.Id).Parts;
+        Check(slow.Done && receipts.Count == 3 && receipts.All(p => p.Calls.Count == 1 && p.Answer == "acp-response" &&
+            p.Latest is { HasReply: true, ProcessId: > 0, ExitCode: 0 }) &&
+            receipts.Select(p => p.Latest!.Id).Distinct().Count() == 3,
+            "three ACP clients finish once after slow shutdown, observed exit codes " +
+            string.Join(",", receipts.Select(p => p.Latest?.ExitCode?.ToString() ?? "unknown")));
+        foreach (var (test, code) in new (string, int?)[] {
+            ("trailing-output", 0), ("delayed-exit", 0), ("nonzero-exit", 23), ("held-exit", null) })
+        {
+            var job = Conductor.Create("synthetic brief " + test, store.Workspace, Flow.Parallel, 1, [new Seat(client.Id)],
+                "", [client], true, HistoryMode.Encrypted);
+            queue.Submit(job, [client], new WaitPolicy(WaitMode.Fixed, TimeSpan.FromSeconds(15)));
+            await queue.Completion.WaitAsync(TimeSpan.FromSeconds(18));
+            var saved = Store.ReadSession(store.History, job.Id).Parts.Single();
+            var receipt = saved.Latest;
+            Check(job.Done && !job.SaveFailed && saved.Status == Step.Done && saved.Answer == "acp-response" &&
+                saved.Calls.Count == 1 && receipt is { IsAcp: true, HasReply: true, ProcessId: > 0 } &&
+                receipt.ProcessId == job.Parts.Single().Latest?.ProcessId && receipt.AnswerDigest == CallFacts.Digest(saved.Answer) &&
+                receipt.ExitCode == code && saved.Millis < 15000,
+                $"ACP {test} preserves the completed answer and observed exit code " +
+                $"(expected {code?.ToString() ?? "unknown"}, got {receipt?.ExitCode?.ToString() ?? "unknown"}, " +
+                $"length {saved.Answer.Length}, PID matched {receipt?.ProcessId == job.Parts.Single().Latest?.ProcessId})");
+            if (code == 0) continue;
+            var shell = new Workbench(store, new Settings { Chinese = true, Agents = [client] }, new Fixture());
+            var ui = new DesktopView(() => shell);
+            await ui.Layout();
+            await ui.Press(job.Title);
+            await ui.Press("查看回执");
+            Check(code == null ? ui.Text("未记录到客户端退出码") && !ui.Text("退出码 0") :
+                ui.Text("退出码 23") && ui.Text("非零状态退出"), $"receipt distinguishes ACP {test} from a clean exit");
+            await ui.Press("关闭");
+        }
+        const string prompt = "synthetic brief held-exit";
+        var trace = CallTrace.Begin(client, 1, false, prompt);
+        using var cancel = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var pending = ProcessAdapter.Run(new Request(client, prompt, prompt, store.Workspace, true, trace), cancel.Token);
+        while (trace.Data.ResponseAt == null && !pending.IsCompleted) await Task.Delay(10);
+        cancel.Cancel();
+        bool stopped = false;
+        try { await pending.WaitAsync(TimeSpan.FromSeconds(5)); }
+        catch (OperationCanceledException) { stopped = true; }
+        Check(stopped && trace.Data.ResponseAt != null && trace.Data.ProcessId > 0 && trace.Data.ExitCode != 0,
+            "a local stop during ACP shutdown cancels the wait without inventing a clean exit");
+    }
+
     private static async Task TestProcesses()
     {
         // Use a path with spaces and UTF-8 text in both directions.

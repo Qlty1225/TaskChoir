@@ -74,7 +74,7 @@ internal sealed class DraftBook
 
     private void Change(SavedDraft? old, SavedDraft? next)
     {
-        file.Update("TaskChoir.DraftBook.v1", T("草稿箱正在更新，请稍后重试。", "Drafts are busy. Try again shortly."), () =>
+        file.Update("TaskChoir.DraftBook.v1", T("草稿箱正在更新，本次更改尚未保存。请稍后重试。", "Drafts are busy. Changes were not saved. Try again shortly."), () =>
         {
             var items = List();
             if (old != null && items.RemoveAll(d => d.Id == old.Id && d.Version == old.Version) != 1)

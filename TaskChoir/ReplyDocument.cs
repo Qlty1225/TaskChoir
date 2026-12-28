@@ -12,7 +12,7 @@ internal static class ReplyDocument
 {
     private static readonly FontFamily Mono = new("Cascadia Mono, Consolas, Microsoft YaHei UI");
 
-    internal static RichTextBox Create(string text, double size, double maxHeight)
+    internal static RichTextBox Create(string text, double size, double maxHeight, bool literal = false)
     {
         var view = new RichTextBox
         {
@@ -23,11 +23,11 @@ internal static class ReplyDocument
             Background = Paint(Clear), BorderThickness = new Thickness(0), Padding = new Thickness(0),
             MaxHeight = maxHeight, MinHeight = 0, FontFamily = Font
         };
-        Render(view, text, size);
+        Render(view, text, size, literal);
         return view;
     }
 
-    internal static void Render(RichTextBox view, string text, double size)
+    internal static void Render(RichTextBox view, string text, double size, bool literal = false)
     {
         view.FontSize = size;
         var doc = new FlowDocument
@@ -38,7 +38,8 @@ internal static class ReplyDocument
         };
         try
         {
-            if (text.Length <= 24_000 && ReplyFigure.Read(text) is { } figure)
+            if (literal) Plain();
+            else if (text.Length <= 24_000 && ReplyFigure.Read(text) is { } figure)
             {
                 if (figure.Before.Length > 0 && !Compose(doc, figure.Before, size)) Plain();
                 else
@@ -59,18 +60,45 @@ internal static class ReplyDocument
         void Plain()
         {
             doc.Blocks.Clear();
-            doc.Blocks.Add(new Paragraph(new Run(text)) { Margin = new Thickness(0) });
+            doc.Blocks.Add(new Paragraph(new Run(text)) { Margin = new Thickness(0), FontFamily = literal ? Mono : Font });
         }
     }
+
+    // The same reply may be shown in a narrow result card or the reader.
+    // Keep the first column alongside each band. Clipboard, handoff and
+    // export paths still use one table in the original column order.
+    private static IEnumerable<PaperBlock> FitTable(PaperBlock block)
+    {
+        if (block.Cells is not { Length: > 0 } rows || rows[0].Length <= 6 ||
+            !block.Wide && rows[0].Sum(s => s.Length) <= 40)
+        {
+            yield return block;
+            yield break;
+        }
+        int fields = rows[0].Length - 1;
+        int groups = (fields + 4) / 5;
+        for (int i = 0; i < groups; i++)
+        {
+            int start = 1 + i * fields / groups;
+            int end = 1 + (i + 1) * fields / groups;
+            string[] Slice(string[] row) => [row[0], .. row[start..end]];
+            yield return new PaperBlock(PaperKind.Table, Cells: rows.Select(Slice).ToArray())
+                { Align = block.Align == null ? null : Slice(block.Align) };
+        }
+    }
+
+    private const int MaxBlocks = 300;
+
+    internal static int TableCells(string text) => PaperLayout.Read(text).SelectMany(FitTable)
+        .Take(MaxBlocks).Sum(b => b.Cells?.Sum(row => row.Length) ?? 0);
 
     private static bool Compose(FlowDocument doc, string text, double size)
     {
         // Bound element counts as well as text size. A short page of pipes,
         // empty cells or one-character spans can otherwise dominate layout.
-        const int maxBlocks = 300;
         if (text.Length > 24_000) return false;
-        var blocks = PaperLayout.Read(text).Take(maxBlocks + 1).ToArray();
-        if (blocks.Length > maxBlocks || blocks.Sum(b => b.Cells?.Sum(row => row.Length) ?? 0) > 400)
+        var blocks = PaperLayout.Read(text).SelectMany(FitTable).Take(MaxBlocks + 1).ToArray();
+        if (blocks.Length > MaxBlocks || blocks.Sum(b => b.Cells?.Sum(row => row.Length) ?? 0) > 400)
             return false;
         int runs = 0;
         void AddText(Paragraph p, string value)
@@ -177,6 +205,12 @@ internal static class ReplyDocument
                     p.Inlines.Add(new LineBreak());
                     p.Inlines.Add(new Run(blocks[++i].Text));
                 }
+            }
+            else if (b.Kind == PaperKind.Equation)
+            {
+                p.Foreground = Paint("#343265");
+                p.Background = Paint("#F5F6FC");
+                p.Padding = new Thickness(11, 5, 11, 5);
             }
             else if (b.Kind == PaperKind.Quote)
             {

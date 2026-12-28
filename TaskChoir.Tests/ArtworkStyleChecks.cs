@@ -29,6 +29,7 @@ internal static partial class Checks
         }
 
         var art = AgentArtwork.Parse(drawing) ?? throw new Exception("Expected simple SVG presentation styles");
+        CheckLabelSpacing();
         var bitmap = art.Draw();
         Check(Pixel(bitmap, 50) == (0, 255, 0, 255) && Pixel(bitmap, 350) == (255, 0, 0, 255) &&
             Pixel(bitmap, 950) == (255, 0, 0, 255), "inline style inheritance, precedence and stroke colors match the preview");
@@ -51,6 +52,7 @@ internal static partial class Checks
         {
             "fill:url(#id)", "fill:URL(https://example.invalid/image)", "fill:u&#114;l(#id)",
             "filter:url(#blur)", "stroke:var(--ink)", "font-family:url(file:///font)", "fill:red!important",
+            "letter-spacing:var(--size)", "letter-spacing:Infinity", "letter-spacing:40px",
             "fill:expression(0)", "onload:bad()", "opacity:160%", "font-size:1em", "font-weight:1000",
             "fill:red;fill:blue", "stroke:rgba(1,2,3,2)", "fill:rgb(1,300,1)", "fill:rgb(1,2,3,0)",
             "stroke-width:calc(1 + 2)", "stroke-linecap:unknown", "opacity:1px", "fill:red;@import test",
@@ -66,5 +68,34 @@ internal static partial class Checks
             Check(AgentArtwork.Parse(Wrap(invalid)) == null, "inline styles cannot hide untrusted elements or attributes");
         Check(AgentArtwork.Parse("<svg viewBox='0 0 100 100'><rect width='20' height='20' style='opacity:0'/></svg>") == null,
             "a fully transparent styled drawing is still missing");
+    }
+
+    private static void CheckLabelSpacing()
+    {
+        string Label(string attribute) =>
+            $"<svg viewBox='0 0 1200 200' lang='zh-CN'><g {attribute}>" +
+            "<text x='600' y='90' font-size='36' text-anchor='middle'>ABCD</text></g></svg>";
+        (int left, int right) Bounds(string attribute)
+        {
+            var image = AgentArtwork.Parse(Label(attribute))?.TryDraw();
+            Check(image != null, "valid numeric chart label spacing and lang metadata are locally renderable");
+            var data = new byte[1200 * 200 * 4];
+            image!.CopyPixels(data, 1200 * 4, 0);
+            var columns = Enumerable.Range(0, 1200).Where(x =>
+                Enumerable.Range(0, 200).Any(y => data[(1200 * y + x) * 4 + 3] != 0));
+            return (columns.First(), columns.Last());
+        }
+        var normal = Bounds("");
+        var expanded = Bounds("letter-spacing='3.5'");
+        var compact = Bounds("style='letter-spacing:-2px'");
+        Check(expanded.left < normal.left && expanded.right > normal.right &&
+            compact.left > normal.left && compact.right < normal.right &&
+            Math.Abs(expanded.right + expanded.left - 1200) < 6,
+            "fractional and negative letter spacing position the text on both sides of the same centered anchor");
+        foreach (var bad in new[] { "letter-spacing='999999'", "letter-spacing='NaN'", "letter-spacing='3em'",
+            "letter-spacing='url(#reference)'", "letter-spacing='calc(2px+3px)'", "letter-spacing='bad' style='letter-spacing:1px'" })
+            Check(AgentArtwork.Parse(Label(bad)) == null, "unsupported or concealed spacing fails closed");
+        Check(AgentArtwork.Parse(Label("").Replace("zh-CN", "bad;value")) == null,
+            "language metadata is a bounded language tag");
     }
 }

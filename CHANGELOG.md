@@ -1,5 +1,32 @@
 # Changelog
 
+## [1.0.7](https://github.com/Qlty1225/TaskChoir/releases/tag/v1.0.7)
+
+本次发布包含下方 1.0.6 的改动。This release also includes the changes listed under 1.0.6.
+
+- 普通及加密任务在启动客户端前保存本次调用编号。并发时依次启动客户端，可同时等待多份答复。写入失败后，尚未启动的请求会被拦截。补存和再次发送分开确认，旧记录缺少证据时提示「提交状态待核查」。
+- 停止并退出时先通知活动任务，再分批撤回排队项。撤回时最多同时保存两份独立记录，每 8 项更新进度，首批后每 64 项或在最后一批提交索引。长队列分页，调序只更新变化的行。不同目录的草稿可同时保存，同一草稿仍检查版本冲突。
+- 回执分页从较近的一端读取。重复查看时先核对加密内容，尚在使用的相同回执无需再次解密。首次建索引时跳过空库查询，普通文件减少重复读取属性。任务完成和批量撤回时在后台更新已有历史索引，提交期间仍可查看刚保存的回执。可在偏好设置中校验历史索引，修复保留原时间和大小的备份还原所造成的过时信息。
+- 修正跨段代码摘录、清除查找后的重复字符、图注中字面标签导致的文字丢失和透明图误计交付。多份大表先显示预览，点开可读完整答复。
+- 多人答复先显示首行，再补齐阅读工具和其余正文。ACP 返回完整答复后继续读取并丢弃收尾输出，最多等候 8 秒让客户端退出，回执区分正常退出、非零退出和缺少退出码。停止操作和原任务时限始终有效。
+- Save each call ID before starting a client in a saved session. Launch clients in order and wait for their replies concurrently. A failed write blocks pending launches. Saving again never authorizes a retry. Older records with insufficient evidence show an uncertain submission.
+- Signal active calls before withdrawing waiting sessions in batches. Save at most two independent records at once. Update progress every eight withdrawals and commit the index after the first batch, then every 64 records and at the end. Page long queues and keep unaffected controls when reordering. Draft writers in separate history folders no longer share one lock.
+- Read bounded receipt pages from the nearer end of the index. Reuse a live receipt only after matching its encrypted bytes. Skip redundant lookups when building the index and inspecting ordinary files. Update the existing index off the UI thread when jobs finish or batches are withdrawn. Keep the latest receipts visible until the write completes. Verify the history index in Settings after a backup restore, including files that kept their original size and modification time.
+- Preserve code and captions across page breaks and inline figures. Fully transparent output no longer counts as a delivered image. Open a table preview to read the full reply.
+- Show the first row of a large results page before building reading controls and the remaining replies. Drain trailing ACP output and allow up to eight seconds for exit after a complete reply. Keep user cancellation and call deadlines in effect. Distinguish an unavailable exit code from a nonzero exit.
+
+## 1.0.6 · 本机构建 / Local build
+
+- 在「输出格式」中选择「仅文字」或「直接出图」，应用前预览是否会追加作图指令。修正纪要提及海报、明确拒绝作图和图书馆借阅排行等场景的识别。
+- 支持带基础字距和语言标签的 SVG。旧答复可在本机重新打开，无需为预览再次调用成员。
+- 识别最多 16 列的常规 Markdown 表格，阅读时分组显示宽表，Word 使用横向页面，网页可横向滚动。常见取整、百分号和不等式可显示为易读符号。保留原始答复。
+- 短文本答复可对照正文字数和原文字符数，方便核对有字数要求的成稿。
+- 新主控任务会提示主控在汇总时处理简单的排版与篇幅问题。仍可安排实质性返工，旧任务保留原指令。
+- Preview whether the task requests artwork. Choose text only or ask for an image. Render supported SVGs with numeric letter spacing and language tags locally.
+- Read tables up to 16 columns, export wide tables in landscape Word documents or scrollable HTML, and read common arithmetic notation without changing the original reply.
+- Compare the plain-text and source character counts for short text replies.
+- New coordinators are asked to handle simple formatting and length edits during synthesis. Existing sessions retain their original instructions.
+
 ## [1.0.5](https://github.com/Qlty1225/TaskChoir/releases/tag/v1.0.5)
 
 本版包含下列 1.0.2 至 1.0.4 的本地更新。This release includes the changes from local builds 1.0.2 through 1.0.4.

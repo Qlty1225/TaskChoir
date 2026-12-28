@@ -20,7 +20,8 @@ internal sealed partial class HistoryCatalog
     private static bool CacheError(Exception e) => Store.UnreadableRecord(e) ||
         e is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException or OverflowException;
 
-    internal HistoryCatalog(Store store, int keyLimit = MaxCachedKeys)
+    internal HistoryCatalog(Store store, int keyLimit = MaxCachedKeys, bool verifyContents = false,
+        CancellationToken token = default)
     {
         if (keyLimit is < 0 or > MaxCachedKeys) throw new ArgumentOutOfRangeException(nameof(keyLimit));
         this.keyLimit = keyLimit;
@@ -34,17 +35,17 @@ internal sealed partial class HistoryCatalog
                 try
                 {
                     using var index = new HistoryIndex(IndexPath, write: true);
-                    unreadable = Scan(index);
+                    unreadable = Scan(index, verifyContents, token);
                     UsingIndex = true;
                 }
-                catch (Exception e) when (CacheError(e))
+                catch (Exception e) when (!verifyContents && CacheError(e))
                 {
                     unreadable = Fallback();
                 }
             }
             store.SetHistoryStatus(false, unreadable);
         }
-        catch (Exception e) when (Store.UnreadableRecord(e))
+        catch (Exception e) when (!verifyContents && Store.UnreadableRecord(e))
         {
             Count = 0;
             fallback = [];
@@ -52,15 +53,19 @@ internal sealed partial class HistoryCatalog
         }
     }
 
-    private int Scan(HistoryIndex index)
+    private int Scan(HistoryIndex index, bool verifyContents, CancellationToken token)
     {
         int unreadable = 0, found = 0;
         index.Begin();
         bool upgrade = index.NeedsOutcomeUpgrade();
+        // The immediate transaction excludes other writers. An empty index
+        // has no stamps to look up when building it for the first time.
+        bool empty = index.CountIncluding([]) == 0;
         foreach (var file in Files())
         {
+            token.ThrowIfCancellationRequested();
             var id = Path.GetFileNameWithoutExtension(file.Name).ToLowerInvariant();
-            var stamp = index.Stamp(id);
+            var stamp = empty ? null : index.Stamp(id);
             if ((file.Attributes & FileAttributes.ReparsePoint) != 0 || file.Length > TextLimits.RecordBytes)
             {
                 if (stamp != null) index.Remove(id);
@@ -68,7 +73,7 @@ internal sealed partial class HistoryCatalog
                 continue;
             }
             bool changed = stamp != (file.LastWriteTimeUtc.Ticks, file.Length);
-            if (changed || upgrade && index.AmbiguousOutcome(id))
+            if (verifyContents || changed || upgrade && index.AmbiguousOutcome(id))
             {
                 Session run;
                 try { run = Read(id); }
@@ -78,14 +83,20 @@ internal sealed partial class HistoryCatalog
                     unreadable++;
                     continue;
                 }
-                if (changed) index.Put(run, file.LastWriteTimeUtc.Ticks, file.Length, stamp != null);
-                else index.UpdateOutcome(run);
+                if (changed || verifyContents && !index.Matches(run))
+                    index.Put(run, file.LastWriteTimeUtc.Ticks, file.Length, stamp != null);
+                else if (!verifyContents) index.UpdateOutcome(run);
             }
             found++;
         }
-        if (index.CountIncluding([]) != found) index.RemoveMissing(folder);
         Count = index.CountIncluding([]);
-        if (Count != found) throw new InvalidDataException();
+        if (Count != found)
+        {
+            index.RemoveMissing(folder);
+            Count = index.CountIncluding([]);
+            if (Count != found) throw new InvalidDataException();
+        }
+        token.ThrowIfCancellationRequested();
         if (upgrade) index.FinishOutcomeUpgrade();
         index.Commit();
         return unreadable;
@@ -94,6 +105,7 @@ internal sealed partial class HistoryCatalog
     internal void Pin(Session run)
     {
         if (run.Temporary) return;
+        pendingIndex.Remove(run.Id);
         bool added = !pinned.ContainsKey(run.Id);
         pinned[run.Id] = run;
         if (!added) return;
@@ -103,53 +115,155 @@ internal sealed partial class HistoryCatalog
             else Count = pinned.Count;
             return;
         }
+        long started = Environment.TickCount64;
         try
         {
-            using var index = new HistoryIndex(IndexPath);
+            using var index = new HistoryIndex(IndexPath, interactive: true);
             if (index.Stamp(run.Id) == null) Count++;
         }
+        catch (HistoryBusyException e) { Contention(e, started); }
         catch (Exception e) when (CacheError(e)) { DisableIndex(); }
     }
 
-    internal void Refresh(Session run)
+    internal void Refresh(Session run) => RefreshBatch([run]);
+
+    // Serialize queue completions with batch withdrawal. The owner keeps
+    // saved runs pinned until the commit so navigation sees their latest
+    // receipts throughout. Only immutable summaries cross to the worker.
+    private readonly SemaphoreSlim queueWriter = new(1, 1);
+
+    internal async Task RefreshSavedAsync(IReadOnlyList<Session> batch)
     {
-        if (run.Temporary) return;
-        if (run.Active || run.SaveFailed) { Pin(run); return; }
-        pinned.Remove(run.Id);
-        UpdateIndex(index =>
+        await queueWriter.WaitAsync();
+        try
         {
-            var info = new FileInfo(Path.Combine(folder, run.Id + ".json"));
-            index.Put(run, info.LastWriteTimeUtc.Ticks, info.Length);
-        });
+            if (!UsingIndex || batch.Any(r => !r.Temporary && pinned.GetValueOrDefault(r.Id) != r))
+            {
+                RefreshBatch(batch);
+                return;
+            }
+            var ready = batch.Where(r => !r.Temporary && !r.Active && !r.SaveFailed).ToArray();
+            if (ready.Length == 0) return;
+            var entries = ready.Select(r => (Summary: HistoryEntry.From(r), Calls: AttemptEntry.From(r).ToArray())).ToArray();
+            var started = Environment.TickCount64;
+            try
+            {
+                await Task.Run(() =>
+                {
+                    string path = IndexPath;
+                    if (!File.Exists(path)) throw new FileNotFoundException();
+                    // This connection runs entirely off the owner. A reader
+                    // may still be releasing its short cursor after cancellation.
+                    using var index = new HistoryIndex(path, write: true);
+                    index.Begin();
+                    foreach (var (summary, calls) in entries)
+                    {
+                        var info = new FileInfo(Path.Combine(folder, summary.Id + ".json"));
+                        index.Put(summary, calls, info.LastWriteTimeUtc.Ticks, info.Length);
+                    }
+                    index.Commit();
+                });
+                // Pin already counted these sessions. A newer job may have
+                // been added during I/O, so never replace Count with a snapshot.
+                foreach (var r in ready)
+                    if (pinned.GetValueOrDefault(r.Id) == r && !r.Active && !r.SaveFailed && !pendingIndex.ContainsKey(r.Id))
+                        pinned.Remove(r.Id);
+            }
+            catch (HistoryBusyException e)
+            {
+                Contention(e, started);
+                foreach (var r in ready)
+                    if (pinned.GetValueOrDefault(r.Id) == r && !r.Active && !r.SaveFailed)
+                        pendingIndex.TryAdd(r.Id, r);
+            }
+            catch (Exception e) when (CacheError(e))
+            {
+                // Preserve the normal missing-file and cache-repair path.
+                RefreshBatch(ready.Where(r => pinned.GetValueOrDefault(r.Id) == r).ToArray());
+            }
+        }
+        finally { queueWriter.Release(); }
+    }
+
+    internal void RefreshBatch(IReadOnlyList<Session> batch)
+    {
+        foreach (var run in batch)
+        {
+            if (run.Temporary) continue;
+            if (run.Active || run.SaveFailed) { Pin(run); continue; }
+            pendingIndex[run.Id] = run;
+        }
+        FlushIndex();
     }
 
     internal void Remove(Session run)
     {
         if (run.Temporary) return;
         pinned.Remove(run.Id);
-        UpdateIndex(index => index.Remove(run.Id.ToLowerInvariant()));
+        pendingIndex[run.Id] = null;
+        FlushIndex();
     }
 
-    private void UpdateIndex(Action<HistoryIndex> update)
+    // A locked derived cache is not a damaged one. Keep the latest change
+    // per session and retry on the owner before the next read or update.
+    private readonly Dictionary<string, Session?> pendingIndex = new(StringComparer.OrdinalIgnoreCase);
+    internal (int Code, long WaitMs, bool Recovered)? LastContention { get; private set; }
+
+    // Deleted originals stay absent from every view while their index
+    // rows await a write lock. Never expose a stale title or receipt.
+    private IEnumerable<string> PendingRemovals => pendingIndex.Where(kv => kv.Value == null).Select(kv => kv.Key);
+
+    private void Contention(HistoryBusyException error, long started)
     {
+        long elapsed = Environment.TickCount64 - started;
+        LastContention = (error.Code, elapsed, false);
+        System.Diagnostics.Trace.WriteLine($"History index deferred after SQLite {error.Code}, waited {elapsed} ms.");
+    }
+
+    private void Recovered()
+    {
+        if (LastContention is not { Recovered: false } busy || pendingIndex.Count != 0) return;
+        LastContention = (busy.Code, busy.WaitMs, true);
+        System.Diagnostics.Trace.WriteLine($"History index recovered after SQLite {busy.Code}, waited {busy.WaitMs} ms.");
+    }
+
+    private void FlushIndex()
+    {
+        if (pendingIndex.Count == 0) return;
+        foreach (string id in pendingIndex.Keys) pinned.Remove(id);
         if (noIndex) { DisableIndex(); return; }
+        var started = Environment.TickCount64;
         try
         {
             if (UsingIndex && !File.Exists(IndexPath)) { DisableIndex(); return; }
-            using var index = new HistoryIndex(IndexPath, write: true);
+            using var index = new HistoryIndex(IndexPath, write: true, interactive: true);
             index.Begin();
-            update(index);
+            foreach (var (id, run) in pendingIndex)
+            {
+                if (run == null) { index.Remove(id.ToLowerInvariant()); continue; }
+                var info = new FileInfo(Path.Combine(folder, id + ".json"));
+                index.Put(run, info.LastWriteTimeUtc.Ticks, info.Length);
+            }
             var count = index.CountIncluding(pinned.Keys);
             index.Commit();
+            pendingIndex.Clear();
             Count = count;
             UsingIndex = true;
             fallback = null;
+            Recovered();
+        }
+        catch (HistoryBusyException e)
+        {
+            Contention(e, started);
+            foreach (var (id, run) in pendingIndex)
+                if (run != null) pinned[id] = run;
         }
         catch (Exception e) when (CacheError(e)) { DisableIndex(); }
     }
 
     private void DisableIndex()
     {
+        pendingIndex.Clear();
         try { Fallback(); }
         catch (Exception e) when (Store.UnreadableRecord(e))
         {
@@ -168,20 +282,59 @@ internal sealed partial class HistoryCatalog
     internal Session Open(string id)
     {
         if (pinned.TryGetValue(id, out var live)) return live;
-        try { if (Guid.TryParseExact(id, "N", out _)) return Read(id); }
+        try
+        {
+            if (Guid.TryParseExact(id, "N", out _))
+            {
+                var run = Read(id);
+                // Restoring a backup can preserve both length and mtime.
+                // Compare only the opened body, never rewrite its source.
+                if (UsingIndex)
+                {
+                    try
+                    {
+                        bool matches;
+                        using (var index = new HistoryIndex(IndexPath, interactive: true))
+                            matches = index.Matches(run);
+                        if (!matches) Refresh(run);
+                    }
+                    catch (Exception e) when (CacheError(e)) { /* Source remains authoritative. */ }
+                }
+                return run;
+            }
+        }
         catch (Exception e) when (Store.UnreadableRecord(e)) { }
         throw new InvalidOperationException(T("无法读取这条记录，请检查原文件和目录。", "Cannot read this session. Check the original file and folder."));
+    }
+
+    internal List<HistoryEntry> Recent()
+    {
+        try { return Page(0, 15); }
+        catch (HistoryBusyException)
+        {
+            // The sidebar remains usable during an exclusive lock. The
+            // history browser can show the retry prompt for missing rows.
+            return pinned.Values.OrderByDescending(r => r.Created).Take(15).Select(HistoryEntry.From).ToList();
+        }
     }
 
     internal List<HistoryEntry> Page(int skip, int take)
     {
         if (skip < 0 || take is < 1 or > 100) throw new ArgumentOutOfRangeException();
+        FlushIndex();
         if (UsingIndex)
         {
+            long started = Environment.TickCount64;
             try
             {
-                using var index = new HistoryIndex(IndexPath);
-                if (pinned.Count == 0)
+                using var index = new HistoryIndex(IndexPath, interactive: true);
+                var removed = PendingRemovals.ToHashSet(StringComparer.OrdinalIgnoreCase);
+                if (LastContention is { Recovered: false })
+                {
+                    Count = index.CountIncluding(pinned.Keys) - removed.Count(id => index.Stamp(id) != null);
+                    Recovered();
+                }
+                if (pinned.Count == 0 && removed.Count == 0)
                 {
                     var rows = index.Page(skip, take);
                     if (rows.Count != Math.Clamp(Count - skip, 0, take))
@@ -191,10 +344,12 @@ internal sealed partial class HistoryCatalog
                 // A retry can supersede a row in the middle of a saved page.
                 // Fetch the neighborhood and place live jobs at their true ranks.
                 int offset = Math.Max(0, skip - pinned.Count);
-                var page = index.Page(offset, take + 2 * pinned.Count).Where(x => !pinned.ContainsKey(x.Id))
+                var page = index.Page(offset, take + 2 * pinned.Count + removed.Count)
+                    .Where(x => !pinned.ContainsKey(x.Id) && !removed.Contains(x.Id))
                     .Concat(pinned.Values.Select(HistoryEntry.From)).ToDictionary(x => x.Id, StringComparer.OrdinalIgnoreCase);
                 return Ordered().Skip(skip).Take(take).Select(id => page[id]).ToList();
             }
+            catch (HistoryBusyException e) { Contention(e, started); throw; }
             catch (Exception e) when (CacheError(e) || e is KeyNotFoundException) { DisableIndex(); }
         }
         var result = new List<HistoryEntry>();
@@ -211,6 +366,7 @@ internal sealed partial class HistoryCatalog
     internal Func<CancellationToken, List<HistoryEntry>> Search(string text, int skip, int take,
         HistoryFilter filter = HistoryFilter.All, HistoryScope? scope = null)
     {
+        FlushIndex();
         var snapshot = SnapshotOrder();
         bool indexed = UsingIndex && (filter != HistoryFilter.All || scope != null);
         bool blank = string.IsNullOrWhiteSpace(text);
@@ -240,6 +396,7 @@ internal sealed partial class HistoryCatalog
                         using var index = new HistoryIndex(IndexPath);
                         metadata = index.Summaries(batch, token);
                     }
+                    catch (HistoryBusyException) { throw; }
                     catch (Exception e) when (CacheError(e)) { }
                 }
                 foreach (var key in batch)
@@ -277,29 +434,52 @@ internal sealed partial class HistoryCatalog
 
     internal IEnumerable<Session> ForCopy() => Ordered().Select(Open);
 
-    internal T ReadAttempts<T>(string? runId, Func<IEnumerable<AttemptEntry>, T> visit)
+    internal T ReadAttempts<T>(string? runId, Func<IEnumerable<AttemptEntry>, T> visit) =>
+        QueryAttempts(runId, (rows, _) => visit(rows))(default);
+
+    // Capture immutable receipts on the owner. A worker can now resolve member
+    // summaries without enumerating mutable agents or active jobs.
+    internal Func<CancellationToken, T> QueryAttempts<T>(string? runId, Func<IEnumerable<AttemptEntry>, bool, T> visit)
     {
+        FlushIndex();
+        bool indexed = UsingIndex;
         bool Wanted(string id) => runId == null || id == runId;
-        var live = pinned.Values.Where(x => Wanted(x.Id)).SelectMany(AttemptEntry.From);
-        if (UsingIndex)
+        var order = SnapshotOrder();
+        var live = pinned.Values.Where(s => Wanted(s.Id))
+            .ToDictionary(r => r.Id, r => AttemptEntry.From(r).ToArray(), StringComparer.OrdinalIgnoreCase);
+        var hidden = live.Keys.Concat(PendingRemovals).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        return token =>
         {
-            try
+            token.ThrowIfCancellationRequested();
+            if (indexed)
             {
-                using var index = new HistoryIndex(IndexPath);
-                return visit(MergeCalls(live, index.Attempts(runId).Where(row => !pinned.ContainsKey(row.RunId))));
+                try
+                {
+                    using var index = new HistoryIndex(IndexPath, interactive: true);
+                    var rows = index.Attempts(runId, token: token).Where(row => !hidden.Contains(row.RunId));
+                    return visit(MergeCalls(live.Values.SelectMany(calls => calls), rows), true);
+                }
+                catch (HistoryBusyException) { throw; }
+                catch (Exception e) when (CacheError(e)) { /* Fall back to the source sessions for this read only. */ }
             }
-            catch (Exception e) when (CacheError(e)) { DisableIndex(); }
-        }
-        IEnumerable<AttemptEntry> ScanCalls()
+            return visit(ScanCalls(token), false);
+        };
+
+        IEnumerable<AttemptEntry> ScanCalls(CancellationToken token)
         {
-            foreach (var id in Ordered().Where(Wanted))
+            foreach (var id in order(token).Select(k => k.Id).Where(Wanted))
             {
+                token.ThrowIfCancellationRequested();
+                if (live.TryGetValue(id, out var calls))
+                {
+                    foreach (var attempt in calls) yield return attempt;
+                    continue;
+                }
                 Session session;
-                try { session = Open(id); }
-                catch (InvalidOperationException) { continue; }
+                try { session = Store.ReadSession(folder, id); }
+                catch (Exception e) when (Store.UnreadableRecord(e)) { continue; }
                 foreach (var attempt in AttemptEntry.From(session)) yield return attempt;
             }
         }
-        return visit(ScanCalls());
     }
 }

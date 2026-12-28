@@ -19,6 +19,9 @@ A zero exit code means the app loaded its resources, prepared the tray menu, ran
 
 Run a specific check with `dotnet run --project TaskChoir.Tests -c Release -- <option>`. The regular offline suite is described below.
 
+- `--check-resilience` covers failed pre-send writes, independent drafts, stopping and reordering the queue, lock contention, restored histories, images, split code and large tables. It uses isolated synthetic data and is included in the regular suite.
+- When changing the history index, test a restored file with unchanged size and timestamp, an interrupted record with queued siblings, and both immediate and exclusive SQLite locks. An unavailable index must never authorize another call.
+
 - `--check-direct` covers delegation and consent. `--check-takeover` checks the assistant progress display, paused dispatch, selected edits and the next approval.
 - `--check-navigation` exercises a synthetic screen region and consent. `--check-navigation-native` uses a test window and supported Windows UI Automation controls.
 - `--check-speech-files` uses local audio files and installed Windows speech components. It does not test a physical microphone or speakers.

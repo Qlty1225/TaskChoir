@@ -1,5 +1,7 @@
 using System.Buffers.Binary;
 using System.IO;
+using System.Runtime.CompilerServices;
+using System.Security.Cryptography;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 
@@ -84,9 +86,33 @@ internal static class NativeImage
         catch (Exception e) when (DecodeFailure(e)) { return null; }
     }
 
+    // A native image can be checked by the list, cards and repair view
+    // in one redraw. Share frozen pixels without rooting a large bitmap.
+    // The array is mutable, so identity alone is not a valid cache key.
+    private sealed class CachedImage
+    {
+        internal byte[] Digest = [];
+        internal WeakReference<BitmapSource>? Image;
+    }
+    private static readonly ConditionalWeakTable<byte[], CachedImage> cache = new();
+
     internal static BitmapSource? Open(byte[] bytes)
     {
-        try { return IsPng(bytes) ? Pixels(bytes, true) : null; }
-        catch (Exception e) when (DecodeFailure(e)) { return null; }
+        if (!IsPng(bytes)) return null;
+        var entry = cache.GetValue(bytes, static _ => new());
+        lock (entry)
+        {
+            var digest = SHA256.HashData(bytes);
+            if (entry.Digest.AsSpan().SequenceEqual(digest) && entry.Image?.TryGetTarget(out var bitmap) == true)
+                return bitmap;
+            try
+            {
+                var decoded = Pixels(bytes, true);
+                entry.Image = new(decoded);
+                entry.Digest = digest;
+                return decoded;
+            }
+            catch (Exception e) when (DecodeFailure(e)) { return null; }
+        }
     }
 }

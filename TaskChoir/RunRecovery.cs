@@ -12,6 +12,7 @@ internal sealed partial class Workbench
     // set of localised hints. Never reflect a server message into this banner.
     private static (string Message, bool Inspect) NextRecoveryAction(Session run, Part step)
     {
+        if (step.SubmissionUncertain) return (RecoveryReason(run, step), false);
         if (step.Status == Step.Cancelled && step.Latest?.Issue == CallIssue.LocalStop)
             return (T("本机已停止。请先核对回执和上游记录，避免重复提交仍在处理的请求。",
                 "Stopped locally. Check the receipt and provider history before resending a request that may still be running."), false);

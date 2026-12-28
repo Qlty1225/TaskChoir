@@ -7,7 +7,7 @@ namespace TaskChoir;
 internal enum SessionOutcome
 {
     General, Assign, Continue, Unchecked, Accepted, Rejected, TakeOver, Recovery, Interrupted, NotSent, Applied, Restored,
-    ImageReady, ImageMissing, ImagePartial
+    ImageReady, ImageMissing, ImagePartial, Uncertain
 }
 
 internal enum HistoryFilter { All, Action, Rejected, Passed, Applied, Restored }
@@ -19,7 +19,7 @@ internal readonly record struct SessionStatus(Step? StepStatus, SessionOutcome O
         HistoryFilter.All => true,
         HistoryFilter.Action => StepStatus == Step.Waiting || Outcome is SessionOutcome.Assign or SessionOutcome.Continue or
             SessionOutcome.Unchecked or SessionOutcome.TakeOver or SessionOutcome.Recovery or SessionOutcome.Interrupted or
-            SessionOutcome.NotSent or SessionOutcome.ImageMissing or SessionOutcome.ImagePartial,
+            SessionOutcome.NotSent or SessionOutcome.Uncertain or SessionOutcome.ImageMissing or SessionOutcome.ImagePartial,
         HistoryFilter.Rejected => Outcome == SessionOutcome.Rejected,
         HistoryFilter.Passed => Outcome is SessionOutcome.Accepted or SessionOutcome.Applied or SessionOutcome.Restored,
         HistoryFilter.Applied => Outcome == SessionOutcome.Applied,
@@ -30,6 +30,8 @@ internal readonly record struct SessionStatus(Step? StepStatus, SessionOutcome O
     {
         if (run.InQueue) return new(Step.Queued);
         if (run.Active) return new(Step.Running);
+        if (run.Parts.Any(p => p.SubmissionUncertain && p.Status is Step.Cancelled or Step.Failed))
+            return new(Step.Cancelled, SessionOutcome.Uncertain);
         if (run.Change?.Stage is ChangeStage.Writing or ChangeStage.Restoring) return new(null, SessionOutcome.Recovery);
         if (run.Change?.Stage == ChangeStage.Applied) return new(Step.Done, SessionOutcome.Applied);
         if (run.Change?.Stage == ChangeStage.Restored) return new(Step.Done, SessionOutcome.Restored);
@@ -74,6 +76,7 @@ internal readonly record struct SessionStatus(Step? StepStatus, SessionOutcome O
         SessionOutcome.TakeOver => T("待接管", "Needs input"),
         SessionOutcome.Recovery => T("待核对恢复", "Check recovery"),
         SessionOutcome.Interrupted => T("调用中断", "Interrupted"),
+        SessionOutcome.Uncertain => T("提交状态待核查", "Submission uncertain"),
         SessionOutcome.NotSent => T("排队未发送", "Queued at exit"),
         SessionOutcome.Applied => T("已写回", "Applied"),
         SessionOutcome.Restored => T("已恢复原件", "Restored"),

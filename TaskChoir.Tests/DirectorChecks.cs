@@ -73,7 +73,8 @@ internal static partial class Checks
             "the selected coordinator plans, dispatches a dependency chain, reviews, revises once and synthesizes");
         var requests = f.Calls.ToArray();
         CheckCoordinatorExcerpts(run, requests);
-        await CheckLegacyCoordinator(store, New(storage: HistoryMode.Temporary), members, policy);
+        foreach (int version in new[] { 1, 2 })
+            await CheckLegacyCoordinator(store, New(storage: HistoryMode.Temporary), members, policy, version);
         Check(requests.Select(r => r.Agent.Id).SequenceEqual(["lead", "prices", "shipping", "lead", "shipping", "lead"]) &&
             requests[0].Prompt.Contains("Birch Lab") && !requests[0].Prompt.Contains("127.0.0.1") &&
             !requests[1].Prompt.Contains("物流审核") && requests[2].Prompt.Contains("商品小计 120 元") &&

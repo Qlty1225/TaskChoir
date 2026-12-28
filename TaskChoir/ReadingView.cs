@@ -45,6 +45,7 @@ internal sealed partial class Workbench
         var counts = Txt("", 12, Violet, true);
         var position = Txt("", 12, Muted, true);
         var caption = Txt("", 12, Muted);
+        int countedSection = -1;
         var context = Txt("", 13, Muted);
         context.Name = "MatchContext";
         context.Height = 26;
@@ -87,7 +88,7 @@ internal sealed partial class Workbench
             {
                 bool changed = !Equals(print.Tag, body.Tag);
                 double offset = print.VerticalOffset;
-                ReplyDocument.Render(print, body.Text, readingSize);
+                ReplyDocument.Render(print, body.Text, readingSize, item.Literal(page));
                 print.Tag = body.Tag;
                 if (changed) print.ScrollToHome();
                 else print.ScrollToVerticalOffset(offset);
@@ -108,7 +109,14 @@ internal sealed partial class Workbench
 
         void Excerpt()
         {
-            var snippet = Formatted() ? print.Selection.Text : body.SelectedText;
+            var snippet = Formatted() ? SourceExcerpt(print, body.Text, item.Literal(page)) : body.SelectedText;
+            if (snippet == null)
+            {
+                raw = true;
+                Display();
+                Notify(T("排版选区无法与原文准确对应。已切换到原文，请重新选择。", "Selection differs from the source. Select it again in Original view."));
+                return;
+            }
             if (snippet.Length == 0) return;
             var material = T("请根据以下摘录继续完成任务。", "Continue the task using the following excerpt.") +
                 "\r\n\r\n【" + item.Title + "】\r\n" + snippet;
@@ -130,8 +138,18 @@ internal sealed partial class Workbench
                 body.Text = item.Text.Substring(frame.Start, frame.Length);
                 body.Tag = (section, frame.Start, frame.Length);
             }
-            caption.Text = item.Text.Length.ToString("N0") + T(" 字符", " chars") +
-                (reader.Items.Length > 1 ? "   ·   " + T($"第 {section + 1}/{reader.Items.Length} 份", $"Reply {section + 1}/{reader.Items.Length}") : "");
+            if (countedSection != section)
+            {
+                countedSection = section;
+                int? count = ReplyPresentation.BodyLength(item.Text);
+                string bodyCount = count is int n ? T($"正文 {n:N0} 字 · ", $"{n:N0} in text · ") : "";
+                caption.Text = bodyCount + T($"原文 {item.Text.Length:N0} 字符", $"{item.Text.Length:N0} raw chars") +
+                    (reader.Items.Length > 1 ? " · " + T($"第 {section + 1}/{reader.Items.Length} 份", $"Reply {section + 1}/{reader.Items.Length}") : "");
+                caption.ToolTip = count == null
+                    ? T("原文包含空白、换行和标记。", "The source includes spaces, line breaks and markup.")
+                    : T("正文按纯文本计数，含标点和表格内容，忽略空白。原文包含空白、换行和标记。",
+                        "Text counts non-space characters in the plain copy, including punctuation and cells. The source includes whitespace and markup.");
+            }
             position.Text = T($"第 {page + 1}/{item.Pages.Length} 段", $"Segment {page + 1}/{item.Pages.Length}");
             previous.IsEnabled = page > 0; next.IsEnabled = page < item.Pages.Length - 1;
             body.Select(offset - frame.Start, length);
@@ -202,8 +220,13 @@ internal sealed partial class Workbench
             if (jump && matches.Count > 0) Navigate(1);
             else
             {
-                body.Select(body.SelectionStart, 0);
-                Display();
+                var standard = item.Pages[page];
+                if (body.Text.Length != standard.Length) Highlight(section, standard.Start, 0);
+                else
+                {
+                    body.Select(body.SelectionStart, 0);
+                    Display();
+                }
                 CountMatches();
             }
         }
@@ -272,6 +295,31 @@ internal sealed partial class Workbench
             hit = matches.AtOrAfter(section, startAt);
             Navigate(0);
         }
+    }
+
+    // RichTextBox uses paragraph separators regardless of the original
+    // newline sequence. Return a source slice, never reconstructed code.
+    private static string? SourceExcerpt(RichTextBox view, string source, bool literal)
+    {
+        string selected = view.Selection.Text.ReplaceLineEndings("\n");
+        if (selected.Length == 0) return "";
+        string normalized = source.ReplaceLineEndings("\n");
+        int at = literal
+            ? new TextRange(view.Document.ContentStart, view.Selection.Start).Text.ReplaceLineEndings("\n").Length
+            : normalized.IndexOf(selected, StringComparison.Ordinal);
+        if (at < 0 || at > normalized.Length) return null;
+        // A selection through ContentEnd may include WPF's final paragraph.
+        if (at + selected.Length == normalized.Length + 1 && selected.EndsWith('\n')) selected = selected[..^1];
+        if (!normalized.AsSpan(at).StartsWith(selected, StringComparison.Ordinal)) return null;
+        int Offset(int chars)
+        {
+            int i = 0;
+            while (chars-- > 0)
+                if (source[i++] == '\r' && i < source.Length && source[i] == '\n') i++;
+            return i;
+        }
+        int start = Offset(at), end = Offset(at + selected.Length);
+        return TextLimits.Boundary(source, start) && TextLimits.Boundary(source, end) ? source[start..end] : null;
     }
 
     private void ExportReply(Session run, AnswerSection item, Action back) =>

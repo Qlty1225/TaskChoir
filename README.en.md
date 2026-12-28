@@ -19,12 +19,12 @@ TaskChoir brings up to six agents into a native Windows desktop window. Write th
 
 ## Try it in a minute
 
-1. Download and extract [TaskChoir-1.0.5-win-x64.zip](https://github.com/Qlty1225/TaskChoir/releases/download/v1.0.5/TaskChoir-1.0.5-win-x64.zip). The Windows x64 build includes its .NET runtime. To build it from source, use the [Windows build instructions](#build-on-windows).
+1. Download and extract [TaskChoir-1.0.7-win-x64.zip](https://github.com/Qlty1225/TaskChoir/releases/download/v1.0.7/TaskChoir-1.0.7-win-x64.zip). The Windows x64 build includes its .NET runtime. To build it from source, use the [Windows build instructions](#build-on-windows).
 2. Open **TaskChoir.exe**. The lower-left selector shows the current language. Click it to choose **English** or **简体中文**. The app remembers your selection. Choose **Offline demo** in the top right, then **Run offline**.
 3. Compare the proposed C# patch, bug reproduction and regression checks. Click **Use next** on just the results you want. **Next round** opens an editable draft.
 4. For a live session, open **Connections** and set up your own tools or API keys. Review the recipients and permissions before sending.
 
-The built-in pagination exercise runs without a model, account, browser or network access. The desktop app starts no web server. The executable is unsigned. Compare the output of `Get-FileHash -Algorithm SHA256 .\TaskChoir-1.0.5-win-x64.zip` with the accompanying [SHA-256 checksum](https://github.com/Qlty1225/TaskChoir/releases/download/v1.0.5/TaskChoir-1.0.5-win-x64.zip.sha256).
+The built-in pagination exercise runs without a model, account, browser or network access. The desktop app starts no web server. The executable is unsigned. Compare the output of `Get-FileHash -Algorithm SHA256 .\TaskChoir-1.0.7-win-x64.zip` with the accompanying [SHA-256 checksum](https://github.com/Qlty1225/TaskChoir/releases/download/v1.0.7/TaskChoir-1.0.7-win-x64.zip.sha256).
 
 ### Drafts and quick navigation
 
@@ -72,6 +72,12 @@ While a session is running, return to **Workspace**, prepare another project and
 Closing the running window keeps work in the Windows notification area. Click the tray icon or start the app again to return. **Stop and exit** asks before withdrawing pending sessions and stopping local calls. Restarting the app after interruption never submits queued or interrupted calls automatically.
 
 Saved sessions checkpoint on step changes and check for new activity every two seconds. Changes since the last save can be lost after a crash. If the folder disconnects, restore access and choose **Save again**, or use **Save and switch** to save unsaved results to a trusted new folder with their original protection. Neither operation repeats calls.
+
+**TaskChoir v1.0.7** saves a call ID before launching a client for a saved session. If a write fails, further saved calls stop. Check local and provider history before confirming a retry, especially for older records marked **Submission uncertain**. Calls already started can still incur charges.
+
+Long queues show eight waiting sessions per page. **Stop and exit** signals local calls before saving withdrawals in batches. Drafts in separate history folders can be saved concurrently. A stale edit cannot overwrite a newer version.
+
+If a restored backup shows an old title or receipt, open the affected record or use **Verify history index** in Settings. Verification reads the session files and updates only the local index. You can cancel a long scan.
 
 For eligible plain-text Codex sessions with native history enabled, **Check for final reply** compares the local completion event, thread, original prompt and turn. Review the file and full reply before accepting it. The original call receipt stays intact. Subsequent handoffs require approval. A fragment alone cannot be accepted.
 
@@ -134,6 +140,12 @@ Select 1–24 files. Text files can contain up to 240,000 bytes each. UTF-8 and 
 - PowerPoint keeps slide order, omits hidden slides and speaker notes and reads common text shapes. It does not reconstruct charts or interpret images.
 
 ## Read results and recover failed work
+
+Under **Output format**, choose **Text only** or **Create an image**. Check whether TaskChoir will add a drawing instruction. Remove conflicting wording in the brief before sending. These options add editable text. The agent may still return a different format.
+
+The reader recognizes ordinary Markdown tables with up to 16 columns. The reader repeats the first column across groups. For tables wider than eight columns, Word uses landscape pages and HTML supports horizontal scrolling. Common inline and display calculations show readable symbols for rounding, arithmetic and inequalities. TaskChoir does not run TeX or calculate the answers. Complex formulas or documents over the layout limits may appear as source.
+
+For replies up to 12,000 source characters without SVG, the reader shows two lengths. The plain-text count ignores whitespace and includes punctuation and each table cell once. The source length includes whitespace, line breaks and Markdown. Longer replies and those containing SVG show only the source length.
 
 Choose how you want the answer presented, review the original text, or recover a failed task without changing its history.
 
@@ -237,6 +249,10 @@ Use `Ctrl+.` if you need to request cancellation of active calls as well. A prov
 Open **Session steps** to jump to a member. In a session with completed replies, press `Ctrl+F` to search across the replies available when the reader opened. Use Enter and Shift+Enter to navigate, or select **This reply**. Matches across segment boundaries remain visible. The synthesis is shown first when available. Blind comparisons keep the reader hidden until identities are revealed.
 
 Adjust text size, use **Draft from selection** to start a new unsent brief or **Copy reply** to copy the entire reply. **Export reply** saves only the edited preview as Markdown, plain text, Word or offline HTML, leaving the history record intact.
+
+When several large tables arrive together, select **View full table** to read the complete reply. Very large tables appear as source text. The preview leaves the full copy, handoff and export intact. Code fences crossing segment boundaries stay literal. If a formatted selection has no exact source match, select it again in Original view.
+
+A literal `<svg>` in a caption stays separate from the drawing. Fully transparent output does not count as a delivered image. Inspect the visible content and figures before using them.
 
 Complete replies can contain up to 180,000 characters. Use the segment picker for long text. Each segment holds up to 12,000 characters. The copy button on a reply copies the entire answer. Incomplete output remains limited to the last 60,000 characters.
 

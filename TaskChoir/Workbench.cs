@@ -47,7 +47,7 @@ internal sealed partial class Workbench : UserControl
     private readonly DispatcherTimer clock = new() { Interval = TimeSpan.FromMilliseconds(500) };
     private readonly Dictionary<Part, TextBlock> timers = [];
     private readonly Dictionary<Part, TextBlock> stages = [];
-    private Action? refreshCalls;
+    private Action<bool>? refreshCalls;
     private Action? refreshDetail;
     private Action? refreshQueue;
     private Action? refreshHeader;
@@ -75,6 +75,20 @@ internal sealed partial class Workbench : UserControl
         FontFamily = Ui.Font; FontSize = 14; Foreground = Paint(Ink); Background = Paint(CanvasColor);
         UseLayoutRounding = true; SnapsToDevicePixels = true; TextOptions.SetTextFormattingMode(this, TextFormattingMode.Display);
         records = catalog ?? new HistoryCatalog(store); Reindex();
+        queue.IndexSavedAsync = async batch =>
+        {
+            try
+            {
+                if (view == View.Activity) CancelHistorySearch();
+                await records.RefreshSavedAsync(batch);
+            }
+            catch (Exception error) { ShowError(error); }
+        };
+        queue.BatchWithdrawn += _ => Safe(() =>
+        {
+            if (!inTray && queue.Withdrawing > 0)
+                Notify(T($"正在撤回排队任务，还剩 {queue.Withdrawing} 项。", $"Withdrawing queued sessions. {queue.Withdrawing} remaining."));
+        });
         marks = new HistoryMarks(store);
         ResetDraft();
         var main = Spread(side, body, true);
@@ -88,7 +102,7 @@ internal sealed partial class Workbench : UserControl
             foreach (var p in timers) p.Value.Text = p.Key.Duration;
             foreach (var p in stages) if (p.Key.Latest is { } f) p.Value.Text = CallOutcome(f);
             RefreshWaiting();
-            refreshCalls?.Invoke();
+            refreshCalls?.Invoke(false);
             refreshDetail?.Invoke();
             refreshStepTimes?.Invoke();
         };
@@ -150,8 +164,15 @@ internal sealed partial class Workbench : UserControl
         timers.Clear(); stages.Clear(); waitCards.Clear(); stepCards.Clear(); refreshCalls = null; composer = null;
         pageQuery = historyQuery = null;
         refreshQueuePage = null;
+        refreshQueuePosition = null;
         refreshDraftHint = null;
-        Sidebar();
+        // Keep the existing sidebar usable during the first layout of a
+        // finished multi-member result. Live and recovery views stay eager.
+        bool deferTools = !preserve && !queue.Busy && view == View.Run &&
+            selected is { Done: true, Flow: Flow.Parallel, Parts.Count: > 3,
+                Offline: false, Probe: false, InQueue: false, SaveFailed: false, ImageRequested: false,
+                Project: null, Coordinator: null, Comparison: null, Revision: null };
+        if (!deferTools) Sidebar();
         string title = view switch
         {
             View.Compose => T("协作台", "Workspace"),
@@ -188,7 +209,7 @@ internal sealed partial class Workbench : UserControl
             View.History => HistoryPage(restoreHistory ?? offset),
             View.Activity => ActivityPage(),
             View.Profiles => ProfilesPage(),
-            View.Run when selected != null => ResultPage(selected),
+            View.Run when selected != null => ResultPage(selected, deferTools),
             _ => Preferences()
         };
         bool compose = view == View.Compose;
@@ -218,6 +239,11 @@ internal sealed partial class Workbench : UserControl
         PositionMessage();
         page.Children.Add(currentScroll);
         body.Child = page;
+        if (deferTools)
+            _ = Dispatcher.InvokeAsync(() =>
+            {
+                if (body.Child == page) Safe(Sidebar);
+            }, System.Windows.Threading.DispatcherPriority.Background);
         restoreHistory = null;
         if (offset > 0 && view != View.History) currentScroll.ScrollToVerticalOffset(offset);
         if (returnToEditor) composer?.Focus();
@@ -313,7 +339,7 @@ internal sealed partial class Workbench : UserControl
             Space(4), Spread(LanguagePicker(sidebar: true), Row(X(7), Txt("v" + App.ProductVersion, 11, "#A3AAC7"))));
         DockPanel.SetDock(bottom, Dock.Bottom); dock.Children.Add(bottom);
         var recent = Col();
-        foreach (var r in temporaryRuns.Select(HistoryEntry.From).Concat(records.Page(0, 15)).OrderByDescending(r => r.Created))
+        foreach (var r in temporaryRuns.Select(HistoryEntry.From).Concat(records.Recent()).OrderByDescending(r => r.Created))
         {
             var on = view == View.Run && selected?.Id == r.Id;
             bool temp = r.Storage == HistoryMode.Temporary;
@@ -331,7 +357,9 @@ internal sealed partial class Workbench : UserControl
             AutomationProperties.SetAutomationId(b, "Recent." + r.Id);
             recent.Children.Add(b);
         }
-        if (records.Count == 0 && temporaryRuns.Count == 0)
+        if (records.LastContention is { Recovered: false })
+            recent.Children.Add(Txt(T("索引正忙，稍后刷新", "Index busy. Refresh shortly."), 12, "#FFCF70", false, true));
+        else if (records.Count == 0 && temporaryRuns.Count == 0)
         {
             var empty = Txt(T("暂无协作记录", "No sessions yet"), 12, "#A3AAC7");
             empty.Margin = new Thickness(12, 6, 10, 0); recent.Children.Add(empty);
@@ -420,9 +448,10 @@ internal sealed partial class Workbench : UserControl
         StopReadingModels();
         EndDictation();
         exerciseStop?.Cancel();
+        indexVerification?.Cancel();
         StopAdviceRead();
         CancelRuleHistory();
-        lastCancel = null; fitDialog = null; refreshDetail = null; refreshFragment = null; refreshQueue = null;
+        lastCancel = null; fitDialog = null; refreshDetail = null; refreshFragment = null; refreshQueue = null; refreshQueueMove = null;
         refreshSteps = null; refreshStepTimes = null; dialogQuery = null;
         layer.Visibility = Visibility.Collapsed; layer.Child = null; body.IsEnabled = side.IsEnabled = true;
         if (priorFocus?.TryGetTarget(out var target) == true && target.IsVisible && target.IsEnabled) target.Focus();
@@ -513,7 +542,9 @@ internal sealed partial class Workbench : UserControl
             try
             {
                 queue.StopAll();
-                await Task.WhenAny(queue.Completion, Task.Delay(4500));
+                // A client may ignore cancellation. Keep its bounded grace
+                // period, but always finish local saves before checking them.
+                await Task.WhenAll(queue.WithdrawalCompletion, Task.WhenAny(queue.Completion, Task.Delay(4500)));
             }
             finally { stopping = false; host.IsEnabled = true; }
             if (records.HasUnsaved) { WarnUnsavedExit(host); return; }

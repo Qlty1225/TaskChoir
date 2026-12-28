@@ -26,6 +26,11 @@ internal static partial class Checks
             trace.Data = trace.Data with { SessionId = id, Submitted = trace.Data.Started, TurnId = "original" };
             source.Calls.Add(trace);
             source.Status = Step.Running;
+            // Keep a legacy control next to the current queue checkpoint.
+            // The old process may have dispatched work after its last save.
+            root.Write(job);
+            var legacy = root.Load().Single();
+            job.CheckpointBeforeSend = true;
             root.Write(job);
             var file = Path.Combine(root.History, job.Id + ".json");
             var initialBytes = File.ReadAllBytes(file);
@@ -65,6 +70,11 @@ internal static partial class Checks
                 CodexRecord.ReadCompletion(f with { End = CallEnd.Completed }) == null,
                 "completion must match the original first turn, digest, retention and submission evidence");
             Reject(() => NativeRecovery.Accept(loaded, part, result with { CallId = "old-attempt" }), "a stale completion cannot be accepted over another attempt");
+            NativeRecovery.Accept(legacy, legacy.Parts[0], result);
+            Check(legacy.Parts[0].Adopted?.TurnId == "original" &&
+                legacy.Parts[1] is { Status: Step.Cancelled, SubmissionUncertain: true, QueuedAtExit: false } &&
+                Conductor.ReadyHandoffs(legacy).Count == 0,
+                "adoption does not offer an unverified legacy request as an unsent handoff");
             loaded.Storage = HistoryMode.Encrypted;
             Check(!NativeRecovery.Eligible(loaded, part), "an encrypted history never authorizes native answer adoption");
             var fixture = new Fixture();

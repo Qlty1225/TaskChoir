@@ -2,6 +2,8 @@ namespace TaskChoir;
 
 internal sealed record AnswerSection(Part Part, string Text, (int Start, int Length)[] Pages)
 {
+    private bool[]? literal;
+    internal bool Literal(int page) => (literal ??= PaperLayout.LiteralPages(Text, Pages))[page];
     internal string Title => Part.Name + "   ·   " + Part.Phase.Caption();
 
     internal (int Index, int Start, int Length) Window(int offset, int matchLength)

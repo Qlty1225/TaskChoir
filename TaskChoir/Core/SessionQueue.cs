@@ -11,7 +11,12 @@ internal sealed class SessionQueue(Store store, IRunner runner, TimeProvider? ti
 {
     private sealed record Job(Session Run, Agent[] Roster, WaitPolicy Policy, Part? Retry, Part[]? Approved, AnswerSlice[]? Selection,
         Part? Recheck = null, bool PauseAfterRetry = false);
-    private readonly List<Job> pending = [];
+    private List<Job> pending = [];
+    internal Task WithdrawalCompletion { get; private set; } = Task.CompletedTask;
+    private bool stopping;
+    internal int Withdrawing { get; private set; }
+    internal event Action<IReadOnlyList<Session>>? BatchWithdrawn;
+    internal Func<IReadOnlyList<Session>, Task>? IndexSavedAsync { get; set; }
     private TaskCompletionSource? paused;
     private bool draining;
     internal bool Paused => paused != null;
@@ -19,7 +24,7 @@ internal sealed class SessionQueue(Store store, IRunner runner, TimeProvider? ti
     internal Session? Active { get; private set; }
     internal Conductor? Engine { get; private set; }
     internal IRunner Runner => runner;
-    internal bool Busy => Active != null || pending.Count > 0;
+    internal bool Busy => Active != null || pending.Count > 0 || Withdrawing > 0;
     internal int Count => pending.Count;
     internal IEnumerable<Session> Pending => pending.Select(x => x.Run);
     internal Task Completion { get; private set; } = Task.CompletedTask;
@@ -31,6 +36,8 @@ internal sealed class SessionQueue(Store store, IRunner runner, TimeProvider? ti
     {
         if (pauseAfterRetry && retry == null) throw new ArgumentException(nameof(pauseAfterRetry));
         bool fresh = retry == null && approved == null;
+        if (stopping) throw new InvalidOperationException(T("正在停止任务，请稍后再试。", "Stopping sessions. Try again shortly."));
+        if (run.SaveFailed) throw new InvalidOperationException(T("请先补存任务记录，再确认发送。", "Save the session before confirming another call."));
         if (Active?.Id == run.Id || pending.Any(j => j.Run.Id == run.Id) ||
             fresh && run.Revision == null && (run.Parts.Count == 0 || run.Parts.Any(p => p.Status != Step.Queued || p.Calls.Count != 0)) ||
             !fresh && (Busy || run.Active))
@@ -47,6 +54,7 @@ internal sealed class SessionQueue(Store store, IRunner runner, TimeProvider? ti
                 run.Project is { Led: true } project && project.Team.Any(m => m.Id == a.Id))
             .Select(a => a with { }).ToArray(), policy, retry, approved?.ToArray(), selection?.ToArray(), PauseAfterRetry: pauseAfterRetry);
         // Do not accept a persistent job when its original destination is offline.
+        run.CheckpointBeforeSend = !run.Temporary;
         store.Write(run, overwrite: !fresh || run.Revision == null && run.Coordinator == null && run.Project == null);
         run.Waiting = policy;
         run.InQueue = true;
@@ -97,6 +105,19 @@ internal sealed class SessionQueue(Store store, IRunner runner, TimeProvider? ti
         if (index < 0) return false;
         pending.RemoveAt(index);
         if (pending.Count == 0) Release();
+        CancelPending(run);
+        return true;
+    }
+
+    private void CancelPending(Session run)
+    {
+        MarkWithdrawn(run);
+        Save(run);
+        Changed?.Invoke(run, RunChange.Withdrawn);
+    }
+
+    private static void MarkWithdrawn(Session run)
+    {
         run.InQueue = false;
         run.ProjectGrant = null;
         run.AutoDispatch = false;
@@ -105,16 +126,13 @@ internal sealed class SessionQueue(Store store, IRunner runner, TimeProvider? ti
             p.Status = Step.Cancelled;
             p.Error = T("已从队列移除，未发送请求。", "Removed from the queue. No request was sent.");
         }
-        Save(run);
-        Changed?.Invoke(run, RunChange.Withdrawn);
-        return true;
     }
 
     // This job has no roster and can only run local checks. It cannot issue
     // a retry or authorize automatic repairs.
     internal void Recheck(Session run, Part part)
     {
-        if (Busy || run.Project == null || !run.Parts.Contains(part) || part.Status != Step.Done ||
+        if (stopping || Busy || run.Project == null || !run.Parts.Contains(part) || part.Status != Step.Done ||
             !ProjectRun.NeedsCheck(run, part) || !RequirementVersion.Evidence(run, part)) throw ProjectRun.Invalid();
         ProjectRun.CheckCurrent(store, run);
         if (run.Project.Verifier is { } spec)
@@ -136,8 +154,60 @@ internal sealed class SessionQueue(Store store, IRunner runner, TimeProvider? ti
 
     internal void StopAll()
     {
-        foreach (var run in Pending.ToArray()) Withdraw(run);
+        if (stopping || !Busy) return;
+        // Detach before cancellation can wake the drain. No observer can
+        // resume, reorder or dispatch a job from the withdrawn snapshot.
+        stopping = true;
+        var detached = pending;
+        pending = [];
+        Withdrawing = detached.Count;
+        Release();
         Engine?.StopAll();
+        if (detached.Count > 0) WithdrawalCompletion = WithdrawBatches(detached);
+    }
+
+    private InvalidOperationException?[] WriteWithdrawals(Session[] batch)
+    {
+        // The files are independent. Keep both memory use and I/O bounded,
+        // and report failures on the owner in the original queue order.
+        if (batch.Count(r => !r.Temporary) < 2 ||
+            batch.Select(r => r.Id).Distinct(StringComparer.OrdinalIgnoreCase).Count() != batch.Length)
+            return batch.Select(WriteRecord).ToArray();
+
+        var errors = new InvalidOperationException?[batch.Length];
+        Parallel.For(0, batch.Length, new ParallelOptions { MaxDegreeOfParallelism = 2 },
+            i => errors[i] = WriteRecord(batch[i]));
+        return errors;
+    }
+
+    private async Task WithdrawBatches(List<Job> jobs)
+    {
+        // Flush the first page promptly even for a new catalog. Keep progress
+        // events small while amortizing subsequent index transactions.
+        const int indexBatchSize = 64;
+        var saved = new List<Session>(indexBatchSize);
+        foreach (var batch in jobs.Select(j => j.Run).Chunk(8))
+        {
+            foreach (var run in batch) MarkWithdrawn(run);
+            var errors = await Task.Run(() => WriteWithdrawals(batch));
+            for (int i = 0; i < batch.Length; i++)
+            {
+                RecordSave(batch[i], errors[i]);
+                Changed?.Invoke(batch[i], RunChange.Withdrawn);
+            }
+            if (IndexSavedAsync is { } updateIndex)
+            {
+                saved.AddRange(batch);
+                if (Withdrawing == jobs.Count || saved.Count >= indexBatchSize || Withdrawing == batch.Length)
+                {
+                    await updateIndex(saved.ToArray());
+                    saved.Clear();
+                }
+            }
+            Withdrawing -= batch.Length;
+            BatchWithdrawn?.Invoke(batch);
+        }
+        Changed?.Invoke(jobs[^1].Run, RunChange.QueueState);
     }
 
     internal bool Adjust(string partId, bool unlimited)
@@ -160,15 +230,23 @@ internal sealed class SessionQueue(Store store, IRunner runner, TimeProvider? ti
         if (Save(run)) saved = current;
     }
 
-    internal bool Save(Session run)
+    internal bool Save(Session run) => RecordSave(run, WriteRecord(run));
+
+    private InvalidOperationException? WriteRecord(Session run)
+    {
+        try { store.Write(run); return null; }
+        catch (InvalidOperationException error) { return error; }
+    }
+
+    private bool RecordSave(Session run, InvalidOperationException? error)
     {
         bool failed = run.SaveFailed;
-        try { store.Write(run); }
-        catch (InvalidOperationException error)
+        if (error != null)
         {
             bool changed = run.RecordTooLarge != (error is RecordTooLargeException);
             run.RecordTooLarge = error is RecordTooLargeException;
             run.SaveFailed = true;
+            if (run == Active) Engine?.BlockDispatch();
             if (!failed || changed) Changed?.Invoke(run, RunChange.SaveFailed);
             return false;
         }
@@ -192,6 +270,7 @@ internal sealed class SessionQueue(Store store, IRunner runner, TimeProvider? ti
         draining = true;
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(2));
         var monitor = Monitor(timer);
+        bool storageInterrupted = false;
         try
         {
             while (pending.Count > 0)
@@ -217,8 +296,22 @@ internal sealed class SessionQueue(Store store, IRunner runner, TimeProvider? ti
                 try
                 {
                     Changed?.Invoke(run, RunChange.Started);
+                    if (stopping)
+                    {
+                        CancelPending(run);
+                        continue;
+                    }
                     // A removable history folder may have gone away while queued.
                     if (!Save(run)) throw new InvalidOperationException();
+                    if (storageInterrupted && !run.Temporary && job.Recheck == null)
+                    {
+                        foreach (var p in run.Parts.Where(p => p.Status == Step.Queued))
+                        {
+                            p.Status = Step.Failed;
+                            p.Error = Conductor.StorageStop;
+                        }
+                        continue;
+                    }
                     if (job.Recheck == null && run.Project?.Revision != null)
                     {
                         try { ProjectVersions.Guard(store, run); }
@@ -251,6 +344,10 @@ internal sealed class SessionQueue(Store store, IRunner runner, TimeProvider? ti
                     run.ProjectGrant = null;
                     run.AutoDispatch = false;
                     Checkpoint(force: true);
+                    storageInterrupted |= engine.DispatchBlocked;
+                    // Do not leave the job or announce completion until the
+                    // history owner has indexed it or recorded a pending update.
+                    if (IndexSavedAsync != null) await IndexSavedAsync([run]);
                     Active = null;
                     Engine = null;
                     saved = [];
@@ -261,9 +358,15 @@ internal sealed class SessionQueue(Store store, IRunner runner, TimeProvider? ti
         }
         finally
         {
-            draining = false;
             timer.Dispose();
-            await monitor;
+            try { await WithdrawalCompletion; }
+            finally
+            {
+                Withdrawing = 0;
+                stopping = false;
+                draining = false;
+                await monitor;
+            }
         }
     }
 }

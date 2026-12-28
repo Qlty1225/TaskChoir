@@ -109,6 +109,7 @@ internal sealed partial class HistoryCatalog
                     previous = entry;
                 }
             }
+            catch (HistoryBusyException) { throw; }
             catch (Exception e) when (CacheError(e)) { break; }
             foreach (var entry in page)
                 if (!live.Contains(entry.Key)) yield return entry;
@@ -126,8 +127,9 @@ internal sealed partial class HistoryCatalog
         var active = pinned.Values.Select(HistoryKey.From).Order().ToArray();
         // Before the first job finishes there may be no database at all,
         // and the drive may be disconnected while that job is running.
-        if (Count == active.Length) return _ => active;
+        if (Count == active.Length && LastContention is not { Recovered: false }) return _ => active;
         var live = active.Select(entry => entry.Key).ToHashSet();
+        foreach (var id in PendingRemovals) live.Add(Guid.ParseExact(id, "N"));
         bool indexed = UsingIndex;
         IEnumerable<HistoryKey> ReadOrder(CancellationToken token)
         {

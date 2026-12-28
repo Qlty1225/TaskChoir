@@ -17,8 +17,24 @@ internal sealed partial class Workbench
 
     private void OnRunChanged(Session session, RunChange change) => Safe(() =>
     {
+        if (change == RunChange.Reordered)
+        {
+            refreshQueuePosition?.Invoke();
+            refreshQueueMove?.Invoke(session);
+            return;
+        }
+        bool refreshIndex = change is RunChange.Finished or RunChange.Withdrawn or RunChange.Saved;
+        if (refreshIndex && view == View.Activity) CancelHistorySearch();
         if (change is RunChange.Added or RunChange.Started or RunChange.SaveFailed) records.Pin(session);
-        if (change is RunChange.Finished or RunChange.Withdrawn or RunChange.Saved) records.Refresh(session);
+        if (queue.Withdrawing > 0 && change is RunChange.Withdrawn or RunChange.SaveFailed or RunChange.Progress) return;
+        // The queue already awaited its final index write. A single
+        // withdrawal or a manual save still has to update the catalog here.
+        if (refreshIndex && change != RunChange.Finished) records.Refresh(session);
+        if (queue.Withdrawing > 0 && change == RunChange.Finished)
+        {
+            if (active == null) clock.Stop();
+            return;
+        }
         if (change == RunChange.Added)
         {
             if (session.Temporary) temporaryRuns.Insert(0, session);
@@ -46,7 +62,7 @@ internal sealed partial class Workbench
         if (active == null && change != RunChange.Added) clock.Stop();
         refreshFragment?.Invoke();
         refreshDetail?.Invoke();
-        refreshCalls?.Invoke();
+        refreshCalls?.Invoke(refreshIndex || change == RunChange.QueueState);
         bool structural = change != RunChange.Progress;
         refreshQueue?.Invoke();
         if (view == View.Run && selected == session) refreshSteps?.Invoke();
@@ -55,7 +71,17 @@ internal sealed partial class Workbench
         {
             // Keep the live editor, input-method composition, selection, search
             // controls and their undo stacks attached across background jobs.
-            Sidebar();
+            if (view == View.Activity && records.Count > 100)
+            {
+                // Let the selected receipt filter and input resume before
+                // laying out the recent-session list. A navigation supersedes it.
+                var prior = side.Child;
+                _ = Dispatcher.InvokeAsync(() =>
+                {
+                    if (view == View.Activity && prior == side.Child && !inTray) Safe(Sidebar);
+                }, System.Windows.Threading.DispatcherPriority.Background);
+            }
+            else Sidebar();
             refreshHeader?.Invoke();
             refreshQueuePage?.Invoke(change);
         }
@@ -65,79 +91,12 @@ internal sealed partial class Workbench
         if (change == RunChange.Finished && !session.SaveFailed && (selected != session || view != View.Run))
             Notify(SessionLabel(session) + " · " + session.Status);
     });
-    private void ShowQueue()
-    {
-        var jobs = Col();
-        void Render()
-        {
-            jobs.Children.Clear();
-            if (!queue.Busy)
-            {
-                jobs.Children.Add(Txt(T("队列已清空。", "Queue empty."), 14, Muted));
-                return;
-            }
-            if (queue.Count > 0)
-            {
-                bool held = queue.Paused;
-                var hint = held ?
-                    active == null ? T("队列已暂停。继续后按下方顺序执行。", "Queue paused. Resume to start in the order below.") :
-                        T("后续已暂停。当前任务将继续运行。", "Queued sessions are on hold. The current session continues.") :
-                    T("暂停只影响排队中的任务。", "Pausing affects queued sessions only.");
-                var change = Btn(held ? T("继续队列", "Resume queue") : T("暂停后续任务", "Pause queue"), () =>
-                {
-                    if (held) queue.Resume();
-                    else queue.Pause();
-                }, held ? "\uE768" : "\uE769", held ? "main" : "plain", true);
-                change.Name = held ? "ResumeQueue" : "PauseQueue";
-                jobs.Children.Add(Box(Spread(Txt(hint, 13, held ? Violet : Muted, held, true), Row(X(10), change)),
-                    held ? Tint : Light, 10, 11, Clear));
-                jobs.Children.Add(Space(9));
-            }
-            jobs.Children.Add(Txt(T("可调整尚未开始的任务顺序。各任务保留确认时的工作目录、成员、模型和并发上限。",
-                "Reorder waiting tasks. Each keeps its confirmed folder, members, models and concurrency limit."), 13, Muted, false, true));
-            int position = 0;
-            foreach (var run in new[] { active }.OfType<Session>().Concat(queue.Pending))
-            {
-                bool waiting = run.InQueue;
-                if (waiting) position++;
-                var label = waiting ? T($"排队 {position}", $"Queued {position}") : Step.Running.Caption();
-                var title = Spread(Txt(SessionLabel(run), 14, Ink, true), Pill(label, waiting ? Light : Tint, waiting ? Muted : Violet));
-                string target = run.Temporary ? T("临时会话", "Temporary session") : FolderSummary(run) +
-                    (ShowFolder(run) ? "   ·   " + run.Folder : "");
-                var actions = Row();
-                if (waiting)
-                {
-                    var up = IconBtn("\uE74A", T("提前一位", "Move earlier"), () => queue.Move(run, -1));
-                    var down = IconBtn("\uE74B", T("推后一位", "Move later"), () => queue.Move(run, 1));
-                    up.IsEnabled = position > 1;
-                    down.IsEnabled = position < queue.Count;
-                    actions.Children.Add(up); actions.Children.Add(down); actions.Children.Add(X(7));
-                }
-                actions.Children.Add(Btn(T("查看任务", "View task"), () => Go(View.Run, run), style: "soft", small: true));
-                if (waiting)
-                {
-                    actions.Children.Add(X(6));
-                    actions.Children.Add(Btn(T("撤回排队", "Withdraw"), () => queue.Withdraw(run), style: "danger", small: true));
-                }
-                string count = run.Parts.Count + T(" 步", run.Parts.Count == 1 ? " step" : " steps");
-                jobs.Children.Add(Space(10));
-                jobs.Children.Add(Box(Col(title, Space(7), Txt(target, 12, Muted, false, true), Space(9),
-                    Spread(Txt(waiting ? run.Workflow + "  ·  " + count : BriefProgress(run), 12, Muted, false, true), actions))));
-            }
-        }
-        Render();
-        var close = Btn(T("关闭", "Close"), CancelDialog, style: "main", small: true);
-        var footer = Window.GetWindow(this) is { } window ? Buttons(
-            Btn(T("停止并退出", "Stop and exit"), () => RequestExit(window), style: "danger", small: true), close) : Buttons(close);
-        Modal(T("任务队列", "Session queue"), jobs, footer, 590);
-        refreshQueue = Render;
-    }
     private void Retry(Session r, Part p) => Safe(() =>
     {
         if (queue.Busy) throw new InvalidOperationException(T("请等待当前协作结束。", "Wait for the active run to finish."));
         if (!CanRetry(r, p)) throw new InvalidOperationException(T("当前步骤无法重试，请检查任务状态。", "Check the session state before retrying."));
         var candidates = Conductor.RetrySteps(r, p);
-        bool canResume = candidates.Count > 1 && CanResumeAfterRetry(r);
+        bool canResume = !p.SubmissionUncertain && candidates.Count > 1 && CanResumeAfterRetry(r);
         void ReviewScope(bool resume)
         {
             List<Part> steps = resume ? candidates : [p];
@@ -150,6 +109,9 @@ internal sealed partial class Workbench
                     "Retry with current connections. Eligible unsent steps below can follow. Long or sensitive replies still require review.") :
                 T("仅授权重试当前步骤。后续转交将暂停，先前完成的答复会保留。",
                     "Retry only this step. Later handoffs will wait for approval. Completed replies stay intact.");
+            if (p.SubmissionUncertain)
+                note = T("旧记录无法确认上次请求是否已发送。请先核查客户端和上游记录，再次发送可能重复计费。",
+                    "The previous submission is uncertain. Check local and provider history first. Sending again could incur duplicate charges.") + "\n" + note;
             void Review(AnswerSlice[]? slices) =>
                 ConfirmSend(r, steps, T("重试这一项？", "Retry this step?"), T("确认重试", "Retry"),
                     () => Start(r, p, selection: slices, pauseAfterRetry: !resume), note, slices);
@@ -260,7 +222,7 @@ internal sealed partial class Workbench
         return StatusBadge(SessionStatus.From(r));
     }
 
-    private UIElement ResultPage(Session r)
+    private UIElement ResultPage(Session r, bool deferTools)
     {
         bool running = active == r;
         var ballot = UserFeedback.BallotFor(r);
@@ -305,13 +267,18 @@ internal sealed partial class Workbench
         }
         if (r.InQueue)
         {
-            int position = queue.Pending.TakeWhile(other => other != r).Count() + 1;
-            int ahead = position - (active == null ? 1 : 0);
-            var message = queue.Paused ? T($"队列已暂停。当前排在第 {position} 位，尚未发送。继续队列后才会启动。",
-                $"Queue paused. Position {position}. No request will be sent until the queue resumes.") :
-                T($"前面还有 {ahead} 项任务。尚未调用成员，等待时间不计入时限。",
-                    $"{ahead} ahead. No calls yet. Queue time is excluded from call limits.");
-            page.Children.Add(Box(Spread(Txt(message, 13, Violet, true, true),
+            var positionNote = Txt("", 13, Violet, true, true);
+            refreshQueuePosition = () =>
+            {
+                int position = queue.Pending.TakeWhile(other => other != r).Count() + 1;
+                int ahead = position - (active == null ? 1 : 0);
+                positionNote.Text = queue.Paused ? T($"队列已暂停。当前排在第 {position} 位，尚未发送。继续队列后才会启动。",
+                    $"Queue paused. Position {position}. No request will be sent until the queue resumes.") :
+                    T($"前面还有 {ahead} 项任务。尚未调用成员，等待时间不计入时限。",
+                        $"{ahead} ahead. No calls yet. Queue time is excluded from call limits.");
+            };
+            refreshQueuePosition();
+            page.Children.Add(Box(Spread(positionNote,
                 Btn(T("查看队列", "View queue"), ShowQueue, style: "plain", small: true)), Tint, 10, 11, Clear));
             page.Children.Add(Space(10));
         }
@@ -351,7 +318,23 @@ internal sealed partial class Workbench
         }
         if (!r.Probe && !r.InQueue)
         {
-            page.Children.Add(Overview(r));
+            if (deferTools)
+            {
+                // Reserve room for the reader toolbar while real answer
+                // cards are laid out. Never attach tools to a replaced page.
+                var slot = new Border { MinHeight = 107, Child = Txt(BriefProgress(r), 13, Muted, true) };
+                page.Children.Add(slot);
+                _ = Dispatcher.InvokeAsync(() =>
+                {
+                    if (view != View.Run || selected != r || !slot.IsDescendantOf(this)) return;
+                    Safe(() =>
+                    {
+                        slot.Child = Overview(r);
+                        slot.MinHeight = 0;
+                    });
+                }, System.Windows.Threading.DispatcherPriority.Background);
+            }
+            else page.Children.Add(Overview(r));
             page.Children.Add(Space(12));
         }
         if (!running && !r.InQueue) ShowRunRecovery(page, r);
@@ -451,6 +434,13 @@ internal sealed partial class Workbench
             page.Children.Add(Space(14));
             page.Children.Add(Box(Spread(Txt(reason, 13, caution ? Red : Violet, true, true), share), caution ? "#FFF1E5" : Tint, 10, 12, Clear));
         }
+        var tableCards = ReplyPresentation.TableCards(r);
+        // Show a first row with the header. Leave room for input between
+        // groups of finished cards. Active controls must be available at once.
+        var deferred = new Queue<(Part Part, Border Slot)>();
+        bool firstPreview = true;
+        FrameworkElement BuildCard(Part p) => (FrameworkElement)AnswerCard(r, p, SetNext,
+            tableCards.GetValueOrDefault(p), version?.Steps.Any(s => s.Part == p.Id && s.Cause == ChangeCause.Reuse) == true);
         foreach (var phase in r.Parts.GroupBy(p => p.Phase).OrderBy(g =>
             r.Project?.Led == true ? r.Parts.IndexOf(g.First()) :
             g.Key == Phase.Synthesis && !running ? -1 : r.Coordinator == null ? (int)g.Key : r.Parts.IndexOf(g.First())))
@@ -470,8 +460,7 @@ internal sealed partial class Workbench
                 _ => T("汇总答复", "Final synthesis")
             };
             page.Children.Add(Txt(r.Probe ? T("验证答复", "Test reply") : title, 16, Ink, true)); page.Children.Add(Space(11));
-            bool wide = batch.Count > 1 && !r.Probe && r.Project == null &&
-                batch.Any(p => ReplyPresentation.HasTable(p.Answer));
+            bool wide = batch.Count > 1 && batch.Any(tableCards.ContainsKey);
             int width = batch.Count == 1 ? 1 : 2;
             var deck = new Grid();
             void Arrange(double available)
@@ -488,10 +477,21 @@ internal sealed partial class Workbench
                     card.Margin = new Thickness(i % columns == 0 ? 0 : 6, 0, i % columns == columns - 1 ? 0 : 6, 12);
                 }
             }
+            bool crowded = !running && !r.Probe && r.Project == null && batch.Count > 3;
+            int firstRow = wide ? 1 : 2;
             foreach (var p in batch)
             {
-                var item = (FrameworkElement)AnswerCard(r, p, SetNext,
-                    version?.Steps.Any(s => s.Part == p.Id && s.Cause == ChangeCause.Reuse) == true);
+                bool preview = !running && tableCards.GetValueOrDefault(p);
+                bool later = crowded && deck.Children.Count >= firstRow && p.Status == Step.Done;
+                FrameworkElement item;
+                if (later || preview && !firstPreview)
+                {
+                    var slot = new Border { MinHeight = 260 };
+                    deferred.Enqueue((p, slot));
+                    item = slot;
+                }
+                else item = BuildCard(p);
+                if (preview) firstPreview = false;
                 item.Focusable = true;
                 stepCards[p] = item;
                 deck.Children.Add(item);
@@ -500,10 +500,28 @@ internal sealed partial class Workbench
             deck.SizeChanged += (_, _) => Arrange(deck.ActualWidth);
             page.Children.Add(deck);
         }
+        void MoreCards()
+        {
+            for (int i = 0; i < 3 && deferred.TryDequeue(out var nextCard); i++)
+            {
+                var (part, slot) = nextCard;
+                // Draw clears the slots when a task is switched, deleted or refreshed.
+                if (stepCards.GetValueOrDefault(part) != slot) return;
+                slot.Child = BuildCard(part);
+                slot.MinHeight = 0;
+            }
+            ScheduleCards();
+        }
+        void ScheduleCards()
+        {
+            if (deferred.Count > 0)
+                _ = Dispatcher.InvokeAsync(() => Safe(MoreCards), System.Windows.Threading.DispatcherPriority.Background);
+        }
+        ScheduleCards();
         return page;
     }
 
-    private UIElement AnswerCard(Session session, Part p, Action change, bool reused)
+    private UIElement AnswerCard(Session session, Part p, Action change, bool preview, bool reused)
     {
         var agent = byId.GetValueOrDefault(p.AgentId) ?? new Agent { Name = p.Name, Kind = Adapter.Compatible };
         var duration = Txt(reused ? T("沿用原答复", "Reused reply") : p.Duration, 11.5, Muted);
@@ -554,6 +572,12 @@ internal sealed partial class Workbench
                 (p.Phase is Phase.Work or Phase.Synthesis or Phase.Refinement) && AgentArtwork.Parse(p.Answer) != null)
                 list.Children.Add(new Expander { Header = T("查看图片源码与说明", "Image source and notes"),
                     Content = PagedText(p.Answer, 13.5, 356) });
+            else if (preview)
+            {
+                list.Children.Add(ReplyPresentation.TablePreview(p.Answer));
+                list.Children.Add(Space(6));
+                list.Children.Add(Btn(T("查看完整表格", "View full table"), () => OpenReader(session, p), "\uE8A7", "soft", true));
+            }
             else list.Children.Add(PagedText(p.Answer, p.Phase == Phase.Synthesis ? 15 : 14, p.Phase == Phase.Synthesis ? 550 : 356,
                 format: !session.Probe && session.Project == null && p.Phase != Phase.Planning && p.Status == Step.Done));
             if (p.Latest is { } tokens && (tokens.InputTokens != null || tokens.OutputTokens != null))
@@ -628,7 +652,7 @@ internal sealed partial class Workbench
             if (p.Active && active == session) list.Children.Add(Btn(T("停止此项", "Stop step"), () => engine?.Stop(p.Id), "\uE71A", "danger", true));
             else if (!queue.Busy && CanRetry(session, p))
             {
-                bool choose = CanResumeAfterRetry(session) && Conductor.RetrySteps(session, p).Count > 1;
+                bool choose = !p.SubmissionUncertain && CanResumeAfterRetry(session) && Conductor.RetrySteps(session, p).Count > 1;
                 list.Children.Add(Btn(choose ? T("选择重试范围", "Choose retry scope") : T("只重试此项", "Retry step"),
                     () => Retry(session, p), "\uE72C", "soft", true));
             }

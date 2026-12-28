@@ -26,6 +26,7 @@ internal static partial class Checks
     static int Main(string[] args)
     {
         Console.OutputEncoding = new UTF8Encoding(false);
+        bool resilience = args is ["--check-resilience"];
         bool longWait = args is ["--check-long-wait"];
         bool benchmark = args is ["--bench-history"] or ["--measure-history"];
         bool capacity = args is ["--bench-cache"];
@@ -67,7 +68,7 @@ internal static partial class Checks
         bool folders = args is ["--check-folders"] or ["--check-folders", _];
         int soakMinutes = 0;
         if (args is ["--soak-minutes", var length] && (!int.TryParse(length, out soakMinutes) || soakMinutes is < 1 or > 1440)) return 2;
-        if (args.Length > 0 && !layout && !artwork && !longWait && !benchmark && !capacity && !collaboration && !versions && !director &&
+        if (args.Length > 0 && !resilience && !layout && !artwork && !longWait && !benchmark && !capacity && !collaboration && !versions && !director &&
             !project && !verifier && !projectVersions && !memory && !arena && !teams && !leader && !exercise && !history &&
             !models && !workspace && !members && !reader && !organize && !preferences && !preview && !recovery && !background && !held && !office && !report && !voice && !screen && !spoken && !guide && !quick && !steer && !nativeGuide && !speechFiles && !directory && !folders && soakMinutes == 0) return FixtureEntry(args);
         var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
@@ -79,6 +80,13 @@ internal static partial class Checks
             try
             {
                 Directory.CreateDirectory(sandbox);
+                if (resilience)
+                {
+                    await TestResilience();
+                    Console.WriteLine($"PASS   {passed} resilience checks");
+                    exit = 0;
+                    return;
+                }
                 if (layout)
                 {
                     await TestLayout(args.Length == 2 ? args[1] : null);
@@ -378,6 +386,7 @@ internal static partial class Checks
                     exit = 0;
                     return;
                 }
+                await TestResilience();
                 await TestLayout();
                 await TestArtwork();
                 await TestArtworkRevisions();

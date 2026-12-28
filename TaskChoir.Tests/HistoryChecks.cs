@@ -141,7 +141,11 @@ internal static partial class Checks
         Check(copied.RecordsRead == opened + 1 && ui.Text("Result-00050") && ui.Text("History encrypted"), "opening a search match decrypts just that selected job");
         await ui.Press("Call log");
         Check(Receipts() == 25 && ui.Text("1 / 3") && copied.RecordsRead == opened + 1, "the call log keeps only one page of receipt controls");
-        await ui.Press("Next"); await ui.Press("Next");
+        await ui.Press("Next");
+        await ui.Until(() => Receipts() == 25 && ui.Text("2 / 3"));
+        Check(Receipts() == 25 && ui.Text("2 / 3"), "asynchronous receipt paging renders the requested middle page before navigating again");
+        await ui.Press("Next");
+        await ui.Until(() => Receipts() == 11 && ui.Text("3 / 3"));
         Check(Receipts() == 11 && ui.Text("3 / 3"), "call history can reach the oldest page");
         Walk<TextBox>(shell).Single(t => t.Name == "CallFilter").Text = "response-00050";
         await ui.Layout();

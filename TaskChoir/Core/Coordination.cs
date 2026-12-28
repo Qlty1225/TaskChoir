@@ -76,7 +76,7 @@ internal static partial class Director
                 Candidate = shareModels && s.AgentId != coordinator ? CandidateInfo.From(member) : null
             };
         }).ToArray();
-        var config = new Coordination(2, team, rework, "");
+        var config = new Coordination(3, team, rework, "");
         var run = new Session
         {
             Id = shell.Id, Created = shell.Created, Text = shell.Text, Folder = shell.Folder, Limit = shell.Limit,
@@ -102,7 +102,7 @@ internal static partial class Director
     // A record never grants automatic execution rights.
     internal static bool Valid(Session run)
     {
-        if (run.Coordinator is not { Version: 1 or 2, Team: { Length: >= 2 and <= 6 } team } c ||
+        if (run.Coordinator is not { Version: 1 or 2 or 3, Team: { Length: >= 2 and <= 6 } team } c ||
             c.ReworkBudget < 0 || c.ReworkBudget >= team.Length || run.Parts.Count < 1 || run.Parts.Count > c.Maximum ||
             run.Flow != Flow.Parallel || !run.ConfirmHandoffs || run.Limit < 1 || run.Limit >= team.Length ||
             run.Offline || run.Probe || run.Comparison != null || run.Revision != null || run.Acceptance != null ||

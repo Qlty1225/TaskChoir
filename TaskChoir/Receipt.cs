@@ -91,6 +91,11 @@ internal sealed partial class Workbench
                 warning ? "#FFF4E7" : Light, 9, 10, Clear));
         }
         if (f.Issue != null) Note(IssueDescription(f), true);
+        if (f.IsAcp && f.HasReply && f.ExitCode != 0)
+            Note(f.ExitCode == null
+                ? T("已收到完整答复。未记录到客户端退出码。", "Reply received. The client exit code was unavailable.")
+                : T("已收到完整答复。客户端随后以非零状态退出，请核对客户端记录。",
+                    "Reply received. The client exited with a nonzero code. Check its logs."), true);
         if (row.Part.Adopted is { } accepted && accepted.CallId == f.Id)
         {
             Note(T("用户随后从匹配的 Codex 完成事件采纳了答复。以下回执保留中断前的观察。",

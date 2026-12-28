@@ -168,6 +168,8 @@ internal sealed class Part
     public System.Text.Json.JsonElement? RuleChecks { get; set; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool QueuedAtExit { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool SubmissionUncertain { get; set; }
     public string Error { get; set; } = "";
     public long Millis { get; set; }
     public int Attempt { get; set; } = 1;
@@ -214,6 +216,10 @@ internal sealed class Session
     public bool KeepClientHistory { get; set; }
     [JsonIgnore] public WaitPolicy? Waiting { get; set; }
     [JsonIgnore] public bool InQueue { get; internal set; }
+    // Only the queue that checkpoints every start may assert that queued
+    // steps without receipts were never dispatched. Older records omit it.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool CheckpointBeforeSend { get; set; }
     [JsonIgnore] public bool SaveFailed { get; internal set; }
     [JsonIgnore] public bool RecordTooLarge { get; internal set; }
     [JsonIgnore] public bool Probe => Parts.Any(p => p?.Challenge is { Length: > 0 });

@@ -28,7 +28,7 @@ internal sealed partial class Workbench
         var items = run.Parts.Where(p => p.Status == Step.Done && p.Phase is Phase.Work or Phase.Synthesis or Phase.Refinement)
             .OrderByDescending(p => AgentArtwork.ExpectsImage(run, p)).ThenByDescending(p => p.Phase == Phase.Synthesis)
             .Select(p => (Part: p, Svg: AgentArtwork.Parse(p.Answer)))
-            .Where(x => x.Svg != null || x.Part.ImagePng != null).ToArray();
+            .Where(x => x.Svg != null || x.Part.ImagePng is { } png && NativeImage.Open(png) != null).ToArray();
         var missing = run.Parts.Where(p => AgentArtwork.ExpectsImage(run, p) && !items.Any(i => i.Part == p)).ToArray();
         if (run.Done && missing.Length > 0)
         {

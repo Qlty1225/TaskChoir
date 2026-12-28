@@ -167,7 +167,10 @@ internal sealed class Store
     {
         var file = Record(folder, id);
         var info = new FileInfo(file);
-        if (info.LinkTarget != null || info.Length > TextLimits.RecordBytes) throw new InvalidDataException();
+        // Attributes and Length share one metadata read. Only a reparse
+        // point can be a file link, so avoid opening every normal record twice.
+        if ((info.Attributes & FileAttributes.ReparsePoint) != 0 && info.LinkTarget != null ||
+            info.Length > TextLimits.RecordBytes) throw new InvalidDataException();
         var r = ReadRecord(file);
         if (r == null || r.Parts == null || r.Parts.Count is < 1 or > 13 || string.IsNullOrWhiteSpace(r.Text) ||
             r.Folder == null || r.Limit is < 1 or > 6 || !Enum.IsDefined(r.Flow) ||
@@ -218,6 +221,16 @@ internal sealed class Store
             }
             foreach (var c in step.Calls.Where(c => c.Data.End == CallEnd.Running))
                 c.Data = c.Data with { End = CallEnd.Interrupted, Issue = CallIssue.Restarted };
+            if (step.SubmissionUncertain && step.Status == Step.Queued ||
+                !r.CheckpointBeforeSend && (step.Status == Step.Queued || step.Status == Step.Cancelled && step.QueuedAtExit))
+            {
+                step.Status = Step.Cancelled;
+                step.QueuedAtExit = false;
+                step.SubmissionUncertain = true;
+                step.Error = T("旧记录缺少发送前检查点，提交状态待核查。请先核对客户端和上游记录，避免重复发送。",
+                    "Submission uncertain. This older record lacks a pre-send checkpoint. Check client and provider history before retrying.");
+                continue;
+            }
             if (!step.Active) continue;
             step.QueuedAtExit = step.Status == Step.Queued && step.Calls.Count == 0;
             step.Error = step.QueuedAtExit

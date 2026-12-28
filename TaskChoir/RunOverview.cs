@@ -131,7 +131,7 @@ internal sealed partial class Workbench
             if (summary)
             {
                 info.Children.Add(Space(9));
-                bool image = first.Part.ImagePng != null || AgentArtwork.Parse(first.Text) != null;
+                bool image = AgentArtwork.HasImage(first.Part);
                 var preview = Txt(image ? T("下方可查看、放大或保存图片。", "View, enlarge or save the image below.") :
                     Short(ReplyPresentation.Plain(first.Text[..Math.Min(first.Text.Length, 720)]), 130), 13.5, Ink, false, true);
                 preview.ToolTip = first.Title;
